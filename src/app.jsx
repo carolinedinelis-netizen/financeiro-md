@@ -14,6 +14,7 @@ const PAPEIS = {
   socio: { label: "Sócio(a)", pode: true, admin: true },
   financeiro: { label: "Financeiro", pode: true, admin: false },
   consulta: { label: "Somente consulta", pode: false, admin: false },
+  semacesso: { label: "Sem acesso ao financeiro", pode: false, admin: false, bloqueado: true },
 };
 const STATUS = {
   pendente: { label: "Em aberto", cls: "st-pend" },
@@ -348,6 +349,7 @@ const ICONS = {
   alert: "M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h16.9a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01",
   key: "M8 19.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM11.5 11.5L20 3M16.5 6.5l3 3M14 9l2.5 2.5",
   pix: "M12 2.5l4 4-4 4-4-4zM12 13.5l4 4-4 4-4-4zM2.5 12l4-4 4 4-4 4zM13.5 12l4-4 4 4-4 4z",
+  print: "M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z",
   repeat: "M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3",
 };
 function Icon({ name, size = 18, style }) {
@@ -562,6 +564,7 @@ function LoginScreen({ onLogin }) {
 ============================================================ */
 const NAV = [
   { id: "painel", label: "Painel", icon: "dashboard" },
+  { id: "honorarios", label: "Honorários mensais", icon: "users" },
   { id: "receber", label: "Contas a receber", icon: "in" },
   { id: "pagar", label: "Contas a pagar", icon: "out" },
   { id: "guias", label: "Guias e parcelamentos", icon: "guia" },
@@ -1184,40 +1187,211 @@ function saldoContas(contas, lancamentos) {
   });
   return m;
 }
+/* ============================================================
+   DASHBOARD (PAINEL)
+============================================================ */
+function brlCurto(c) {
+  const v = (c || 0) / 100, a = Math.abs(v), s = v < 0 ? "−" : "";
+  if (a >= 1e6) return s + "R$ " + (a / 1e6).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " mi";
+  if (a >= 1e3) return s + "R$ " + (a / 1e3).toLocaleString("pt-BR", { maximumFractionDigits: a >= 1e4 ? 0 : 1 }) + " mil";
+  return s + "R$ " + a.toLocaleString("pt-BR", { maximumFractionDigits: 0 });
+}
+function useLargura(ref, padrao = 600) {
+  const [w, setW] = useState(padrao);
+  useEffect(() => {
+    if (!ref.current) return;
+    const ro = new ResizeObserver(es => { const x = Math.round(es[0].contentRect.width); if (x > 0) setW(x); });
+    ro.observe(ref.current); return () => ro.disconnect();
+  }, []);
+  return w;
+}
+function escalaBonita(max) {
+  if (max <= 0) return [0, 1];
+  const bruto = max / 4, mag = Math.pow(10, Math.floor(Math.log10(bruto))), n = bruto / mag;
+  const passo = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
+  return [passo, Math.ceil(max / passo) * passo];
+}
+function Dica({ x, y, w, children }) {
+  if (x == null) return null;
+  const esq = x > w - 200;
+  return <div className="dica" style={{ left: esq ? undefined : x + 14, right: esq ? w - x + 14 : undefined, top: Math.max(0, y - 10) }}>{children}</div>;
+}
+
+/* Receitas x despesas ao longo dos meses: duas linhas, uma escala */
+function LinhasChart({ data }) {
+  const ref = useRef(null); const W = useLargura(ref); const H = 250;
+  const [hov, setHov] = useState(null);
+  const L = 62, R = 16, T = 14, B = 30, pw = Math.max(10, W - L - R), ph = H - T - B;
+  const [passo, topo] = escalaBonita(Math.max(...data.flatMap(d => [d.rec, d.desp]), 0));
+  const X = i => L + (data.length === 1 ? pw / 2 : i * pw / (data.length - 1));
+  const Y = v => T + ph - (v / topo) * ph;
+  const linha = k => data.map((d, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(d[k]).toFixed(1)}`).join("");
+  const area = linha("rec") + `L${X(data.length - 1)},${T + ph}L${X(0)},${T + ph}Z`;
+  const ticks = []; for (let v = 0; v <= topo + 1; v += passo) ticks.push(v);
+  function mover(e) {
+    const r = ref.current.getBoundingClientRect(); const px = e.clientX - r.left;
+    let best = 0, bd = 1e9; data.forEach((_, i) => { const d = Math.abs(X(i) - px); if (d < bd) { bd = d; best = i; } });
+    setHov(best);
+  }
+  const d = hov != null ? data[hov] : null;
+  const ult = data.length - 1;
+  return (
+    <div className="viz">
+      <div className="legend top"><span><i className="sw s-rec" />Receitas recebidas</span><span><i className="sw s-desp" />Despesas pagas</span></div>
+      <div ref={ref} className="viz-plot" onMouseMove={mover} onMouseLeave={() => setHov(null)}>
+        <svg width={W} height={H} role="img" aria-label="Receitas e despesas por mês">
+          {ticks.map(v => <g key={v}><line x1={L} x2={W - R} y1={Y(v)} y2={Y(v)} className="grid-l" /><text x={L - 8} y={Y(v) + 4} textAnchor="end" className="ax">{brlCurto(v)}</text></g>)}
+          {data.map((p, i) => (data.length <= 8 || i % 2 === ult % 2) && <text key={i} x={X(i)} y={H - 8} textAnchor="middle" className="ax">{p.label}</text>)}
+          <path d={area} className="area-rec" />
+          <path d={linha("desp")} className="ln s-desp-st" />
+          <path d={linha("rec")} className="ln s-rec-st" />
+          {hov != null && <line x1={X(hov)} x2={X(hov)} y1={T} y2={T + ph} className="cross" />}
+          {hov != null && <><circle cx={X(hov)} cy={Y(d.desp)} r="5" className="dot s-desp-f" /><circle cx={X(hov)} cy={Y(d.rec)} r="5" className="dot s-rec-f" /></>}
+          {hov == null && <circle cx={X(ult)} cy={Y(data[ult].rec)} r="4.5" className="dot s-rec-f" />}
+        </svg>
+        {d && <Dica x={X(hov)} y={Math.min(Y(d.rec), Y(d.desp))} w={W}>
+          <div className="dica-t">{d.longo}</div>
+          <div className="dica-r"><i className="sw s-rec" />Receitas<b>{brl(d.rec)}</b></div>
+          <div className="dica-r"><i className="sw s-desp" />Despesas<b>{brl(d.desp)}</b></div>
+          <div className="dica-r sep">Resultado<b className={d.rec - d.desp < 0 ? "neg" : "pos"}>{brl(d.rec - d.desp)}</b></div>
+        </Dica>}
+      </div>
+    </div>
+  );
+}
+
+/* Rosca: recebimento do mês por situação */
+function Rosca({ partes, centro, sub }) {
+  const [hov, setHov] = useState(null);
+  const total = partes.reduce((s, p) => s + p.value, 0);
+  const S = 180, r = 74, rr = 52, cxp = S / 2;
+  let ang = -Math.PI / 2;
+  const arcos = total > 0 ? partes.filter(p => p.value > 0).map(p => {
+    const a0 = ang, a1 = ang + (p.value / total) * Math.PI * 2; ang = a1;
+    const big = a1 - a0 > Math.PI ? 1 : 0;
+    const pt = (rad, a) => `${cxp + rad * Math.cos(a)},${cxp + rad * Math.sin(a)}`;
+    const full = p.value === total;
+    const d = full ? `M${cxp - r},${cxp}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0M${cxp - rr},${cxp}a${rr},${rr} 0 1,1 ${2 * rr},0a${rr},${rr} 0 1,1 ${-2 * rr},0Z`
+      : `M${pt(r, a0)}A${r},${r} 0 ${big},1 ${pt(r, a1)}L${pt(rr, a1)}A${rr},${rr} 0 ${big},0 ${pt(rr, a0)}Z`;
+    return { ...p, d };
+  }) : [];
+  const h = hov != null ? partes.find(p => p.key === hov) : null;
+  return (
+    <div className="rosca">
+      <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label="Recebimento do mês por situação">
+        {total === 0 && <circle cx={cxp} cy={cxp} r={(r + rr) / 2} fill="none" stroke="var(--border)" strokeWidth={r - rr} />}
+        {arcos.map(a => <path key={a.key} d={a.d} className={cx("arc", a.cls, hov && hov !== a.key && "fade")} onMouseEnter={() => setHov(a.key)} onMouseLeave={() => setHov(null)} />)}
+        <text x={cxp} y={cxp - 2} textAnchor="middle" className="rosca-v">{h ? Math.round(h.value / total * 100) + "%" : centro}</text>
+        <text x={cxp} y={cxp + 18} textAnchor="middle" className="rosca-s">{h ? h.label : sub}</text>
+      </svg>
+      <div className="rosca-leg">
+        {partes.map(p => (
+          <div key={p.key} className={cx("rosca-li", hov === p.key && "on")} onMouseEnter={() => setHov(p.key)} onMouseLeave={() => setHov(null)}>
+            <i className={cx("sw", p.cls)} /><span className="rosca-lbl"><Icon name={p.icon} size={14} />{p.label}<span className="tiny muted"> · {p.n} {p.n === 1 ? "título" : "títulos"}</span></span><b className="tabnum">{brl(p.value)}</b>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Faisca({ valores, cls = "s-rec-st" }) {
+  const w = 72, h = 28, max = Math.max(...valores, 1), min = Math.min(...valores, 0);
+  const pts = valores.map((v, i) => `${(i * w / Math.max(1, valores.length - 1)).toFixed(1)},${(h - 3 - (v - min) / (max - min || 1) * (h - 6)).toFixed(1)}`).join(" ");
+  return <svg width={w} height={h} className="faisca" aria-hidden="true"><polyline points={pts} className={cx("ln", cls)} /></svg>;
+}
+function Variacao({ atual, anterior, inverso }) {
+  if (!anterior) return <span className="tiny muted">sem base no mês anterior</span>;
+  const p = Math.round((atual - anterior) / Math.abs(anterior) * 100);
+  const bom = inverso ? p <= 0 : p >= 0;
+  return <span className={cx("var-pill", bom ? "bom" : "ruim")}>{p >= 0 ? "▲" : "▼"} {Math.abs(p)}% <span className="muted">vs mês anterior</span></span>;
+}
+function Kpi({ label, value, extra, faisca, cls, icon }) {
+  return (
+    <Card className="kpi">
+      <div className="kpi-top"><span className="kpi-ic"><Icon name={icon} size={16} /></span><span className="stat-label">{label}</span>{faisca && <Faisca valores={faisca.v} cls={faisca.cls} />}</div>
+      <div className={cx("stat-value", cls)}>{value}</div>
+      <div className="kpi-sub">{extra}</div>
+    </Card>
+  );
+}
+function BarrasH({ data, tone, vazio, onClick }) {
+  const [hov, setHov] = useState(null);
+  const max = Math.max(1, ...data.map(d => d.value)); const tot = data.reduce((s, d) => s + d.value, 0);
+  if (!data.length) return <Empty>{vazio || "Sem movimentos no período."}</Empty>;
+  return (
+    <div className="hbars">
+      {data.map((d, i) => (
+        <div key={i} className={cx("hbar", onClick && "clic")} onMouseEnter={() => setHov(i)} onMouseLeave={() => setHov(null)} onClick={onClick ? () => onClick(d) : undefined} title={`${d.name}: ${brl(d.value)} (${Math.round(d.value / (tot || 1) * 100)}%)`}>
+          <div className="hbar-top"><span>{d.name}{d.nota && <span className="tiny muted"> · {d.nota}</span>}</span><b className="tabnum">{hov === i ? Math.round(d.value / (tot || 1) * 100) + "% · " : ""}{brl(d.value)}</b></div>
+          <div className="hbar-track"><div className={cx("hbar-fill", tone)} style={{ width: (d.value / max * 100) + "%" }} /></div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function PainelView({ go }) {
   const { me, lancamentos, contas, clientesMap, guias, acoes } = useData();
-  const hoje = hojeISO(); const mes = mesKey(hoje);
+  const [janela, setJanela] = useState(6);
+  const hoje = hojeISO(); const mes = mesKey(hoje); const mesAnt = mesKey(addMeses(hoje.slice(0, 8) + "01", -1));
+  const v = l => l.valorPago ?? l.valor;
   const saldos = saldoContas(contas, lancamentos);
   const saldoTotal = Object.values(saldos).reduce((a, b) => a + b, 0);
   const pagos = lancamentos.filter(l => l.status === "pago");
-  const recMes = pagos.filter(l => l.tipo === "receita" && mesKey(l.pagoEm) === mes).reduce((s, l) => s + (l.valorPago ?? l.valor), 0);
-  const despMes = pagos.filter(l => l.tipo === "despesa" && mesKey(l.pagoEm) === mes).reduce((s, l) => s + (l.valorPago ?? l.valor), 0);
+  const somaMes = (tipo, k) => pagos.filter(l => l.tipo === tipo && mesKey(l.pagoEm) === k).reduce((s, l) => s + v(l), 0);
+  const recMes = somaMes("receita", mes), despMes = somaMes("despesa", mes);
+  const recAnt = somaMes("receita", mesAnt), despAnt = somaMes("despesa", mesAnt);
   const abertos = lancamentos.filter(l => ["pendente", "vencido"].includes(statusOf(l)));
   const aReceber = abertos.filter(l => l.tipo === "receita").reduce((s, l) => s + l.valor, 0);
+  const inadList = abertos.filter(l => l.tipo === "receita" && statusOf(l) === "vencido");
+  const inad = inadList.reduce((s, l) => s + l.valor, 0);
   const aPagar = abertos.filter(l => l.tipo === "despesa").reduce((s, l) => s + l.valor, 0);
-  const inad = abertos.filter(l => l.tipo === "receita" && statusOf(l) === "vencido").reduce((s, l) => s + l.valor, 0);
   const pagarVenc = abertos.filter(l => l.tipo === "despesa" && statusOf(l) === "vencido").reduce((s, l) => s + l.valor, 0);
   const serie = [];
-  for (let k = 5; k >= 0; k--) {
-    const key = mesKey(addMeses(hoje.slice(0, 8) + "01", -k));
-    serie.push({
-      label: MESES[+key.slice(5) - 1],
-      rec: pagos.filter(l => l.tipo === "receita" && mesKey(l.pagoEm) === key).reduce((s, l) => s + (l.valorPago ?? l.valor), 0),
-      desp: pagos.filter(l => l.tipo === "despesa" && mesKey(l.pagoEm) === key).reduce((s, l) => s + (l.valorPago ?? l.valor), 0),
-    });
+  for (let k = janela - 1; k >= 0; k--) {
+    const ini = addMeses(hoje.slice(0, 8) + "01", -k); const key = mesKey(ini); const m = +key.slice(5) - 1;
+    const fim = key + "-31";
+    serie.push({ key, label: MESES[m], longo: `${MESES_LONGOS[m]} de ${key.slice(0, 4)}`, rec: somaMes("receita", key), desp: somaMes("despesa", key),
+      saldo: Object.values(saldoContas(contas, lancamentos.filter(l => l.status !== "pago" || (l.pagoEm || "") <= fim))).reduce((a, b) => a + b, 0) });
   }
+  // recebimento do mês: receitas com vencimento (ou competência) neste mês
+  const doMes = lancamentos.filter(l => l.tipo === "receita" && l.status !== "cancelado" && (mesKey(l.vencimento) === mes || l.competencia === mes));
+  const grupo = st => doMes.filter(l => statusOf(l) === st);
+  const pRec = grupo("pago"), pPend = grupo("pendente"), pVenc = grupo("vencido");
+  const sum = a => a.reduce((s, l) => s + (statusOf(l) === "pago" ? v(l) : l.valor), 0);
+  const totMes = sum(doMes);
+  const partes = [
+    { key: "pago", label: "Recebido", value: sum(pRec), n: pRec.length, cls: "st-good", icon: "check" },
+    { key: "pendente", label: "A vencer", value: sum(pPend), n: pPend.length, cls: "st-warn", icon: "bell" },
+    { key: "vencido", label: "Atrasado", value: sum(pVenc), n: pVenc.length, cls: "st-crit", icon: "alert" },
+  ];
   const porCat = {};
-  pagos.filter(l => l.tipo === "despesa" && mesKey(l.pagoEm) === mes).forEach(l => { porCat[l.categoria] = (porCat[l.categoria] || 0) + (l.valorPago ?? l.valor); });
+  pagos.filter(l => l.tipo === "despesa" && mesKey(l.pagoEm) === mes).forEach(l => { porCat[l.categoria] = (porCat[l.categoria] || 0) + v(l); });
   const catData = Object.entries(porCat).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value).slice(0, 6);
-  const proximos = abertos.slice().sort((a, b) => a.vencimento.localeCompare(b.vencimento)).slice(0, 8);
+  const desde = addMeses(hoje.slice(0, 8) + "01", -11);
+  const porCli = {}; pagos.filter(l => l.tipo === "receita" && l.clienteId && l.pagoEm >= desde).forEach(l => { porCli[l.clienteId] = (porCli[l.clienteId] || 0) + v(l); });
+  const topCli = Object.entries(porCli).map(([id, value]) => ({ id, name: clientesMap[id]?.nome || "—", value })).sort((a, b) => b.value - a.value).slice(0, 6);
+  const faixas = [["Até 30 dias", 0, 30], ["31 a 60 dias", 31, 60], ["61 a 90 dias", 61, 90], ["Mais de 90 dias", 91, 1e9]].map(([name, a, b]) => {
+    const it = inadList.filter(l => { const d = -diffDias(l.vencimento); return d >= a && d <= b; });
+    return { name, value: it.reduce((s, l) => s + l.valor, 0), nota: it.length + (it.length === 1 ? " título" : " títulos") };
+  }).filter(f => f.value > 0);
+  const lim = addDias(hoje, 30);
+  const prox30 = abertos.filter(l => l.vencimento <= lim);
+  const ent30 = prox30.filter(l => l.tipo === "receita").reduce((s, l) => s + l.valor, 0), sai30 = prox30.filter(l => l.tipo === "despesa").reduce((s, l) => s + l.valor, 0);
+  const proximos = abertos.slice().sort((a, b) => a.vencimento.localeCompare(b.vencimento)).slice(0, 7);
   const resultado = recMes - despMes;
   const hora = new Date().getHours();
   const saud = hora < 12 ? "Bom dia" : hora < 18 ? "Boa tarde" : "Boa noite";
+  const sal = serie.map(s => s.saldo); const salMin = Math.min(...sal), salMax = Math.max(...sal);
+  const hp = sal.map((s, i) => `${(i * 300 / Math.max(1, sal.length - 1)).toFixed(1)},${(78 - (s - salMin) / ((salMax - salMin) || 1) * 66).toFixed(1)}`);
+  const pctRec = totMes ? Math.round(sum(pRec) / totMes * 100) : 0;
+  const ultimos = serie.slice(-6);
   return (
-    <div className="stack-v">
-      <div className="hero">
+    <div className="stack-v dash">
+      <div className="hero hero2">
         <div className="hero-txt">
-          <div className="hero-hi">{saud}, {me.nome.split(" ")[0]}</div>
+          <div className="hero-hi">{saud}, {me.nome.split(" ")[0]} · {new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })}</div>
           <div className="hero-lbl">Saldo em contas</div>
           <div className="hero-val">{brl(saldoTotal)}</div>
           <div className="hero-sub">Resultado de {MESES_LONGOS[new Date().getMonth()]}: <b className={resultado >= 0 ? "pos-l" : "neg-l"}>{brl(resultado)}</b></div>
@@ -1229,18 +1403,50 @@ function PainelView({ go }) {
             </div>
           )}
         </div>
-        <img src={LOGO} alt="" className="hero-logo" />
+        <div className="hero-graf" aria-label={`Evolução do saldo nos últimos ${janela} meses`}>
+          <div className="hero-graf-t"><span>Evolução do saldo</span><span>{janela} meses</span></div>
+          <svg viewBox="0 0 300 84" preserveAspectRatio="none" className="hero-svg" aria-hidden="true">
+            <defs><linearGradient id="gsal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#D4B36A" stopOpacity=".45" /><stop offset="1" stopColor="#D4B36A" stopOpacity="0" /></linearGradient></defs>
+            <path d={`M${hp.join("L")}L300,84L0,84Z`} fill="url(#gsal)" />
+            <polyline points={hp.join(" ")} fill="none" stroke="#E3C887" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+          </svg>
+          <div className="hero-graf-a"><span>{serie[0].label}</span><span>{brlCurto(salMin)} a {brlCurto(salMax)}</span><span>{serie[serie.length - 1].label}</span></div>
+        </div>
       </div>
-      <div className="grid-stats">
-        <Stat label="Recebido no mês" value={brl(recMes)} tone="pos" />
-        <Stat label="Pago no mês" value={brl(despMes)} />
-        <Stat label="A receber em aberto" value={brl(aReceber)} sub={inad > 0 ? <span className="neg">{brl(inad)} vencido</span> : "Nada vencido"} />
-        <Stat label="A pagar em aberto" value={brl(aPagar)} sub={pagarVenc > 0 ? <span className="neg">{brl(pagarVenc)} vencido</span> : "Nada vencido"} />
+
+      <div className="grid-kpi">
+        <Kpi icon="in" label="Recebido no mês" value={brl(recMes)} cls="pos" faisca={{ v: ultimos.map(s => s.rec), cls: "s-rec-st" }} extra={<Variacao atual={recMes} anterior={recAnt} />} />
+        <Kpi icon="out" label="Pago no mês" value={brl(despMes)} faisca={{ v: ultimos.map(s => s.desp), cls: "s-desp-st" }} extra={<Variacao atual={despMes} anterior={despAnt} inverso />} />
+        <Kpi icon="users" label="A receber em aberto" value={brl(aReceber)} extra={inad > 0 ? <span className="neg">{brl(inad)} atrasado · {aReceber ? Math.round(inad / aReceber * 100) : 0}% do total</span> : <span className="muted">Nada atrasado</span>} />
+        <Kpi icon="flow" label="Próximos 30 dias" value={brl(ent30 - sai30)} cls={ent30 - sai30 < 0 ? "neg" : ""} extra={<span className="muted">+{brl(ent30)} a receber · −{brl(sai30)} a pagar{pagarVenc > 0 ? <> · <span className="neg">{brl(pagarVenc)} a pagar vencido</span></> : ""}</span>} />
       </div>
-      <div className="grid-2">
-        <Card><div className="section-title">Receitas e despesas, últimos 6 meses</div><BarsDuplas data={serie} /></Card>
-        <Card><div className="section-title">Despesas do mês por categoria</div><HBars data={catData} /></Card>
+
+      <div className="grid-dash">
+        <Card>
+          <div className="card-row">
+            <div className="section-title" style={{ margin: 0 }}>Receitas e despesas</div>
+            <div className="seg" role="group" aria-label="Período">{[6, 12].map(n => <button key={n} className={cx(janela === n && "on")} onClick={() => setJanela(n)}>{n} meses</button>)}</div>
+          </div>
+          <LinhasChart data={serie} />
+        </Card>
+        <Card>
+          <div className="section-title">Recebimento de {MESES_LONGOS[new Date().getMonth()]}</div>
+          <Rosca partes={partes} centro={pctRec + "%"} sub="recebido" />
+          <div className="tiny muted center">Total do mês: {brl(totMes)}</div>
+          <button className="link-btn" style={{ marginTop: 8 }} onClick={() => go("honorarios")}>Ver cobranças do mês</button>
+        </Card>
       </div>
+
+      <div className="grid-3">
+        <Card><div className="section-title">Despesas do mês por categoria</div><BarrasH data={catData} tone="desp" vazio="Nenhuma despesa paga neste mês." /></Card>
+        <Card><div className="section-title">Clientes que mais pagaram (12 meses)</div><BarrasH data={topCli} tone="gold" vazio="Nenhum recebimento nos últimos 12 meses." /></Card>
+        <Card>
+          <div className="section-title">Atrasos por tempo</div>
+          <BarrasH data={faixas} tone="neg" vazio="Nenhum honorário atrasado." />
+          {inad > 0 && <button className="link-btn" style={{ marginTop: 8 }} onClick={() => go("cobranca")}>Cobrar atrasados</button>}
+        </Card>
+      </div>
+
       <div className="grid-2">
         <Card style={{ padding: 0 }}>
           <div className="card-head"><div className="section-title" style={{ margin: 0 }}>Próximos vencimentos</div><button className="link-btn" onClick={() => go("fluxo")}>Ver fluxo de caixa</button></div>
@@ -1250,7 +1456,7 @@ function PainelView({ go }) {
             return (
               <button key={l.id} className="venc-row" onClick={() => acoes.abrir(l)}>
                 <span className={cx("venc-date", st === "vencido" && "neg")}>{dataBR(l.vencimento).slice(0, 5)}</span>
-                <span className="venc-desc"><span className="strong">{l.descricao}</span><span className="tiny muted">{clientesMap[l.clienteId]?.nome || l.categoria}</span></span>
+                <span className="venc-desc"><span className="strong">{l.descricao}</span><span className="tiny muted">{clientesMap[l.clienteId]?.nome || l.categoria}{st === "vencido" ? " · atrasado" : ""}</span></span>
                 <span className={cx("tabnum strong", l.tipo === "receita" ? "pos" : "")}>{l.tipo === "receita" ? "+" : "−"}{brl(l.valor)}</span>
               </button>
             );
@@ -1260,10 +1466,199 @@ function PainelView({ go }) {
           <div className="card-head"><div className="section-title" style={{ margin: 0 }}>Saldo por conta</div><button className="link-btn" onClick={() => go("contas")}>Gerenciar</button></div>
           {contas.length === 0 && <Empty>Cadastre uma conta bancária.</Empty>}
           {contas.map(c => <div key={c.id} className="venc-row static"><span className="venc-desc"><span className="strong">{c.nome}</span><span className="tiny muted">{c.banco || "—"}</span></span><span className={cx("tabnum strong", saldos[c.id] < 0 && "neg")}>{brl(saldos[c.id])}</span></div>)}
-          <div className="venc-row static total"><span className="venc-desc strong">Guias ativas</span><button className="link-btn" onClick={() => go("guias")}>{guias.filter(g => g.status !== "cancelada").length} guias</button></div>
+          <div className="venc-row static total"><span className="venc-desc strong">Guias ativas</span><button className="link-btn" onClick={() => go("guias")}>{(n => n + (n === 1 ? " guia" : " guias"))(guias.filter(g => g.status !== "cancelada").length)}</button></div>
         </Card>
       </div>
     </div>
+  );
+}
+
+/* ============================================================
+   CONTROLE FINANCEIRO POR CLIENTE (EXTRATO PARA IMPRIMIR)
+============================================================ */
+const SIT_EXT = { pago: "Pago", pendente: "A vencer", vencido: "Atrasado", cancelado: "Cancelado" };
+function extratoDoCliente(cliente, lancamentos, f) {
+  const itens = lancamentos.filter(l => l.tipo === "receita" && l.clienteId === cliente.id && l.status !== "cancelado")
+    .filter(l => (!f.de || l.vencimento >= f.de) && (!f.ate || l.vencimento <= f.ate))
+    .filter(l => !f.sit || f.sit === "todas" || (f.sit === "aberto" ? ["pendente", "vencido"].includes(statusOf(l)) : statusOf(l) === f.sit))
+    .sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+  const tot = { lancado: 0, recebido: 0, aberto: 0, atrasado: 0 };
+  itens.forEach(l => { const st = statusOf(l); tot.lancado += l.valor; if (st === "pago") tot.recebido += l.valorPago ?? l.valor; else { tot.aberto += l.valor; if (st === "vencido") tot.atrasado += l.valor; } });
+  return { cliente, itens, tot };
+}
+function descExt(l) { return l.descricao + (l.guiaNumero ? ` · guia ${l.guiaNumero}` : "") + (l.parcelaRotulo ? ` (${l.parcelaRotulo})` : ""); }
+function periodoTxt(f) { return f.de && f.ate ? `${dataBR(f.de)} a ${dataBR(f.ate)}` : f.de ? `a partir de ${dataBR(f.de)}` : f.ate ? `até ${dataBR(f.ate)}` : "todo o histórico"; }
+
+async function pdfExtratos(downloads, extratos, guias, cfg, f, filename, imprimir) {
+  await loadLib("jspdf");
+  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+  const W = 210, M = 14; const logo = await logoPng();
+  const emitido = new Date().toLocaleDateString("pt-BR");
+  const cab = () => {
+    doc.setFillColor(10, 10, 11); doc.rect(0, 0, W, 26, "F");
+    if (logo) doc.addImage(logo, "PNG", M, 4, 18, 18);
+    doc.setTextColor(241, 227, 188); doc.setFont("times", "bold"); doc.setFontSize(15); doc.text(cfg.razao || "Moutta & Dinelis Advogados Associados", M + 22, 12);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(201, 165, 92); doc.text("Extrato financeiro do cliente" + (cfg.cnpj ? " · CNPJ " + cfg.cnpj : ""), M + 22, 18);
+    doc.setTextColor(17, 17, 17);
+  };
+  const cols = [M, M + 21, M + 99, M + 119, M + 143, M + 164];
+  const heads = ["Vencimento", "Descrição", "Competência", "Valor", "Pago em", "Situação"];
+  const thead = y => { doc.setFillColor(17, 17, 17); doc.rect(M, y - 4.2, W - 2 * M, 6.2, "F"); doc.setTextColor(227, 200, 135); doc.setFont("helvetica", "bold"); doc.setFontSize(8.3); heads.forEach((h, i) => doc.text(h, cols[i] + 1, y)); doc.setTextColor(17, 17, 17); doc.setFont("helvetica", "normal"); return y + 6.5; };
+  extratos.forEach((ex, n) => {
+    if (n) doc.addPage();
+    cab(); let y = 36; const c = ex.cliente;
+    doc.setFont("times", "bold"); doc.setFontSize(17); doc.text(c.nome, M, y); y += 6;
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(90, 85, 76);
+    const info = [c.documento && "CPF/CNPJ " + c.documento, c.telefone, c.email, c.honorarioMensal ? `Honorário mensal ${brl(c.honorarioMensal)} (dia ${c.diaVencimento || 10})` : ""].filter(Boolean).join("  ·  ");
+    if (info) { doc.text(doc.splitTextToSize(info, W - 2 * M), M, y); y += 5; }
+    doc.text(`Período: ${periodoTxt(f)}  ·  Emitido em ${emitido}`, M, y); y += 7; doc.setTextColor(17, 17, 17);
+    const caixas = [["Total lançado", ex.tot.lancado, [17, 17, 17]], ["Recebido", ex.tot.recebido, [45, 122, 82]], ["Em aberto", ex.tot.aberto, [154, 118, 49]], ["Atrasado", ex.tot.atrasado, [179, 38, 30]]];
+    const bw = (W - 2 * M - 9) / 4;
+    caixas.forEach(([lbl, val, cor], i) => {
+      const x = M + i * (bw + 3); doc.setDrawColor(228, 223, 213); doc.setFillColor(248, 246, 241); doc.roundedRect(x, y, bw, 16, 2, 2, "FD");
+      doc.setFontSize(8); doc.setTextColor(107, 102, 92); doc.text(lbl, x + 3, y + 5.5);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(11.5); doc.setTextColor(...cor); doc.text(brl(val), x + 3, y + 12.5); doc.setFont("helvetica", "normal");
+    });
+    doc.setTextColor(17, 17, 17); y += 24;
+    y = thead(y); doc.setFontSize(8.3);
+    if (!ex.itens.length) { doc.text("Nenhum lançamento no período.", M + 1, y); y += 6; }
+    ex.itens.forEach(l => {
+      const st = statusOf(l); const desc = doc.splitTextToSize(descExt(l), 75);
+      const alt = Math.max(1, Math.min(2, desc.length)) * 4 + 2.2;
+      if (y + alt > 280) { doc.addPage(); cab(); y = 36; y = thead(y); doc.setFontSize(8.3); }
+      doc.text(dataBR(l.vencimento), cols[0] + 1, y); doc.text(desc.slice(0, 2), cols[1] + 1, y);
+      doc.text(compDe(l).split("-").reverse().join("/"), cols[2] + 1, y);
+      doc.text(brl(l.valor), cols[3] + 1, y);
+      doc.text(st === "pago" ? dataBR(l.pagoEm) + (l.valorPago != null && l.valorPago !== l.valor ? "\n" + brl(l.valorPago) : "") : "—", cols[4] + 1, y);
+      doc.setTextColor(...(st === "pago" ? [45, 122, 82] : st === "vencido" ? [179, 38, 30] : [154, 118, 49])); doc.setFont("helvetica", "bold"); doc.text(SIT_EXT[st], cols[5] + 1, y); doc.setFont("helvetica", "normal"); doc.setTextColor(17, 17, 17);
+      doc.setDrawColor(228, 223, 213); doc.line(M, y + alt - 4, W - M, y + alt - 4); y += alt;
+    });
+    const gs = guias.filter(g => g.clienteId === c.id && g.status !== "cancelada");
+    if (gs.length) {
+      if (y > 255) { doc.addPage(); cab(); y = 36; }
+      y += 4; doc.setFont("times", "bold"); doc.setFontSize(12.5); doc.text("Guias e parcelamentos", M, y); y += 6; doc.setFont("helvetica", "normal"); doc.setFontSize(8.8);
+      gs.forEach(g => { if (y > 282) { doc.addPage(); cab(); y = 36; } doc.text(`${g.numero} · ${doc.splitTextToSize(g.descricao, 110)[0]}`, M + 1, y); doc.text(`${brl(g.valorTotal)} · ${g.parcelas || ""}${g.parcelas ? " parcelas" : ""}`, W - M, y, { align: "right" }); y += 5.5; });
+    }
+    if (cfg.pix || cfg.banco) { if (y > 268) { doc.addPage(); cab(); y = 36; } y += 6; doc.setFontSize(8.8); doc.setTextColor(90, 85, 76); if (cfg.pix) { doc.text("Chave PIX: " + cfg.pix, M, y); y += 5; } if (cfg.banco) doc.text("Dados bancários: " + cfg.banco, M, y); doc.setTextColor(17, 17, 17); }
+  });
+  const np = doc.getNumberOfPages();
+  for (let i = 1; i <= np; i++) { doc.setPage(i); doc.setFontSize(7.8); doc.setTextColor(140, 134, 122); doc.text([cfg.endereco, cfg.telefone, cfg.email].filter(Boolean).join(" · ") || (cfg.razao || "Moutta & Dinelis Advogados Associados"), M, 291); doc.text(`Página ${i} de ${np}`, W - M, 291, { align: "right" }); }
+  if (imprimir) {
+    doc.autoPrint();
+    const url = URL.createObjectURL(doc.output("blob"));
+    const fr = document.createElement("iframe"); fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0"; fr.src = url; document.body.appendChild(fr);
+    const ok = await new Promise(res => { fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); res(true); } catch (e) { res(false); } }; setTimeout(() => res(false), 6000); });
+    setTimeout(() => { fr.remove(); URL.revokeObjectURL(url); }, 60000);
+    if (ok) return "impresso";
+  }
+  await salvarArquivo(downloads, filename, doc.output("blob"));
+  return imprimir ? "baixado" : "ok";
+}
+async function xlsxExtratos(downloads, extratos, f, filename) {
+  const cab = ["Cliente", "CPF/CNPJ", "Vencimento", "Descrição", "Guia", "Parcela", "Competência", "Valor (R$)", "Situação", "Pago em", "Valor pago (R$)", "Forma"];
+  const resumo = [["Cliente", "CPF/CNPJ", "Total lançado (R$)", "Recebido (R$)", "Em aberto (R$)", "Atrasado (R$)", "Títulos"], ...extratos.map(ex => [ex.cliente.nome, ex.cliente.documento || "", ex.tot.lancado / 100, ex.tot.recebido / 100, ex.tot.aberto / 100, ex.tot.atrasado / 100, ex.itens.length])];
+  const linha = (ex, l) => { const st = statusOf(l); return [ex.cliente.nome, ex.cliente.documento || "", dataBR(l.vencimento), l.descricao, l.guiaNumero || "", l.parcelaRotulo || "", compDe(l), l.valor / 100, SIT_EXT[st], l.pagoEm && st === "pago" ? dataBR(l.pagoEm) : "", st === "pago" ? (l.valorPago ?? l.valor) / 100 : "", l.forma || ""]; };
+  const abas = extratos.length === 1
+    ? [{ nome: "Extrato", linhas: [cab, ...extratos[0].itens.map(l => linha(extratos[0], l))] }, { nome: "Resumo", linhas: resumo }]
+    : [{ nome: "Resumo por cliente", linhas: resumo }, { nome: "Lançamentos", linhas: [cab, ...extratos.flatMap(ex => ex.itens.map(l => linha(ex, l)))] }];
+  await exportarXLSX(downloads, filename, abas);
+}
+function slugArq(s) { return norm(s).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "cliente"; }
+
+/* Botões de extrato usados na ficha do cliente */
+function ExtratoBotoes({ cliente }) {
+  const { downloads } = useCap();
+  const { lancamentos, guias, config } = useData();
+  const [busy, setBusy] = useState(""); const [msg, setMsg] = useState("");
+  async function gerar(tipo) {
+    setBusy(tipo); setMsg("");
+    const f = {}; const ex = [extratoDoCliente(cliente, lancamentos, f)];
+    const base = `extrato-${slugArq(cliente.nome)}-${hojeISO()}`;
+    try {
+      if (tipo === "xlsx") await xlsxExtratos(downloads, ex, f, base + ".xlsx");
+      else { const r = await pdfExtratos(downloads, ex, guias, config || {}, f, base + ".pdf", tipo === "print"); if (r === "baixado") setMsg("A impressão direta não abriu aqui, então o PDF foi baixado para você imprimir."); }
+    } catch (e) { setMsg("Não foi possível gerar o arquivo agora."); }
+    setBusy("");
+  }
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div className="btn-row">
+        <Button small variant="outline" icon="print" disabled={!!busy} onClick={() => gerar("print")}>{busy === "print" ? "Preparando…" : "Imprimir extrato"}</Button>
+        <Button small variant="outline" icon="file" disabled={!!busy} onClick={() => gerar("pdf")}>Extrato em PDF</Button>
+        <Button small variant="outline" icon="download" disabled={!!busy} onClick={() => gerar("xlsx")}>Extrato em Excel</Button>
+      </div>
+      {msg && <div className="note" style={{ marginTop: 8 }}>{msg}</div>}
+    </div>
+  );
+}
+
+/* Card em Relatórios: controle financeiro de cada cliente */
+function ControleClientesCard() {
+  const { downloads } = useCap();
+  const { clientes, lancamentos, guias, config } = useData();
+  const ano = new Date().getFullYear();
+  const [f, setF] = useState({ de: `${ano}-01-01`, ate: `${ano}-12-31`, sit: "todas" });
+  const [quem, setQuem] = useState("todos"); const [so, setSo] = useState(true);
+  const [busy, setBusy] = useState(""); const [msg, setMsg] = useState(""); const [ord, setOrd] = useState("nome");
+  const todos = clientes.map(c => extratoDoCliente(c, lancamentos, f));
+  const lista = todos.filter(ex => !so || ex.itens.length).sort((a, b) => ord === "nome" ? a.cliente.nome.localeCompare(b.cliente.nome) : b.tot[ord] - a.tot[ord]);
+  const tot = lista.reduce((t, ex) => ({ lancado: t.lancado + ex.tot.lancado, recebido: t.recebido + ex.tot.recebido, aberto: t.aberto + ex.tot.aberto, atrasado: t.atrasado + ex.tot.atrasado }), { lancado: 0, recebido: 0, aberto: 0, atrasado: 0 });
+  async function gerar(tipo, alvo) {
+    const sel = alvo ? [alvo] : quem === "todos" ? lista : lista.filter(ex => ex.cliente.id === quem).concat(quem !== "todos" && !lista.some(ex => ex.cliente.id === quem) ? todos.filter(ex => ex.cliente.id === quem) : []);
+    if (!sel.length) return setMsg("Nenhum cliente com lançamentos nesse filtro.");
+    setBusy(tipo + (alvo ? alvo.cliente.id : "")); setMsg("");
+    const base = sel.length === 1 ? `extrato-${slugArq(sel[0].cliente.nome)}` : `controle-financeiro-clientes`;
+    const nome = `${base}-${f.de || "inicio"}-a-${f.ate || hojeISO()}`;
+    try {
+      if (tipo === "xlsx") { await xlsxExtratos(downloads, sel, f, nome + ".xlsx"); setMsg(sel.length > 1 ? `Excel com ${sel.length} clientes baixado: uma aba de resumo e uma com todos os lançamentos.` : "Excel baixado."); }
+      else { const r = await pdfExtratos(downloads, sel, guias, config || {}, f, nome + ".pdf", tipo === "print"); setMsg(r === "baixado" ? "A impressão direta não abriu aqui, então o PDF foi baixado para você imprimir." : r === "ok" ? `PDF baixado, com ${sel.length === 1 ? "o extrato do cliente" : `uma página por cliente (${sel.length})`}.` : ""); }
+    } catch (e) { setMsg("Não foi possível gerar o arquivo agora."); }
+    setBusy("");
+  }
+  const th = (k, lbl) => <th className="r"><button className={cx("th-sort", ord === k && "on")} onClick={() => setOrd(k)}>{lbl}</button></th>;
+  return (
+    <Card style={{ padding: 0 }}>
+      <div className="card-head wrap-head">
+        <div><div className="section-title" style={{ margin: 0 }}>Controle financeiro por cliente</div><div className="tiny muted">Extrato de cada cliente com honorários, parcelas de guias, valores pagos, em aberto e atrasados. Imprima, baixe em PDF (uma página por cliente) ou em Excel.</div></div>
+      </div>
+      <div className="filtros-ext">
+        <label className="mini-f"><span>Cliente</span><select className="fselect" value={quem} onChange={e => setQuem(e.target.value)}><option value="todos">Todos os clientes</option>{clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
+        <label className="mini-f"><span>Vencimento de</span><input type="date" className="finput" value={f.de} onChange={e => setF({ ...f, de: e.target.value })} /></label>
+        <label className="mini-f"><span>até</span><input type="date" className="finput" value={f.ate} onChange={e => setF({ ...f, ate: e.target.value })} /></label>
+        <label className="mini-f"><span>Situação</span><select className="fselect" value={f.sit} onChange={e => setF({ ...f, sit: e.target.value })}><option value="todas">Todas</option><option value="pago">Pagos</option><option value="aberto">Em aberto</option><option value="vencido">Atrasados</option><option value="pendente">A vencer</option></select></label>
+        <label className="chk"><input type="checkbox" checked={so} onChange={e => setSo(e.target.checked)} /> Só clientes com lançamentos</label>
+      </div>
+      <div className="btn-row" style={{ padding: "0 18px 14px" }}>
+        <Button small icon="print" disabled={!!busy} onClick={() => gerar("print")}>{busy === "print" ? "Preparando…" : "Imprimir"}</Button>
+        <Button small variant="outline" icon="file" disabled={!!busy} onClick={() => gerar("pdf")}>{busy === "pdf" ? "Gerando…" : "Baixar PDF"}</Button>
+        <Button small variant="outline" icon="download" disabled={!!busy} onClick={() => gerar("xlsx")}>{busy === "xlsx" ? "Gerando…" : "Baixar Excel"}</Button>
+        <span className="tiny muted">{quem === "todos" ? `${lista.length} ${lista.length === 1 ? "cliente" : "clientes"} no relatório` : "1 cliente"}</span>
+      </div>
+      {msg && <div className="note" style={{ margin: "0 18px 14px" }}>{msg}</div>}
+      <div className="scroll">
+        <table className="stack">
+          <thead><tr><th><button className={cx("th-sort", ord === "nome" && "on")} onClick={() => setOrd("nome")}>Cliente</button></th>{th("lancado", "Lançado")}{th("recebido", "Recebido")}{th("aberto", "Em aberto")}{th("atrasado", "Atrasado")}<th className="r">Extrato</th></tr></thead>
+          <tbody>
+            {lista.map(ex => (
+              <tr key={ex.cliente.id} className="static">
+                <td><div className="strong">{ex.cliente.nome}</div><div className="tiny muted">{ex.itens.length} {ex.itens.length === 1 ? "título" : "títulos"}{ex.cliente.documento ? " · " + ex.cliente.documento : ""}</div></td>
+                <td className="r tabnum">{brl(ex.tot.lancado)}</td>
+                <td className="r tabnum pos">{brl(ex.tot.recebido)}</td>
+                <td className="r tabnum">{brl(ex.tot.aberto)}</td>
+                <td className={cx("r tabnum", ex.tot.atrasado > 0 && "neg strong")}>{brl(ex.tot.atrasado)}</td>
+                <td className="r"><div className="btn-row" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+                  <button className="icon-btn" title="Imprimir extrato" aria-label={"Imprimir extrato de " + ex.cliente.nome} disabled={!!busy} onClick={() => gerar("print", ex)}><Icon name="print" size={16} /></button>
+                  <button className="icon-btn" title="Extrato em PDF" aria-label={"PDF de " + ex.cliente.nome} disabled={!!busy} onClick={() => gerar("pdf", ex)}><Icon name="file" size={16} /></button>
+                  <button className="icon-btn" title="Extrato em Excel" aria-label={"Excel de " + ex.cliente.nome} disabled={!!busy} onClick={() => gerar("xlsx", ex)}><Icon name="download" size={16} /></button>
+                </div></td>
+              </tr>
+            ))}
+            {lista.length > 0 && <tr className="static total"><td className="strong">Total</td><td className="r tabnum strong">{brl(tot.lancado)}</td><td className="r tabnum strong pos">{brl(tot.recebido)}</td><td className="r tabnum strong">{brl(tot.aberto)}</td><td className={cx("r tabnum strong", tot.atrasado > 0 && "neg")}>{brl(tot.atrasado)}</td><td /></tr>}
+          </tbody>
+        </table>
+        {lista.length === 0 && <Empty>Nenhum cliente com lançamentos nesse filtro.</Empty>}
+      </div>
+    </Card>
   );
 }
 
@@ -1442,6 +1837,7 @@ function ClientesView({ search, setSearch, abrirGuia }) {
             <Button small variant="outline" icon="guia" onClick={() => { setSel(null); acoes.novaGuia(cliente.id); }}>Nova guia</Button>
             <Button small variant="outline" icon="edit" onClick={() => { setSel(null); setEdit(cliente); }}>Editar</Button>
           </div>}
+          <ExtratoBotoes cliente={cliente} />
           {guias.filter(g => g.clienteId === cliente.id).length > 0 && <>
             <div className="section-title">Guias</div>
             {guias.filter(g => g.clienteId === cliente.id).map(g => <button key={g.id} className="venc-row" onClick={() => { setSel(null); abrirGuia(g.id); }}><span className="venc-desc"><span className="strong">{g.descricao}</span><span className="tiny muted">{g.numero}{g.status === "cancelada" ? " · cancelada" : ""}</span></span><span className="tabnum strong">{brl(g.valorTotal)}</span></button>)}
@@ -1548,6 +1944,7 @@ function RelatoriosView() {
         <Stat label="Resultado" value={brl(tRec - tDesp)} tone={tRec - tDesp < 0 ? "neg" : "pos"} />
         <Stat label="Margem" value={tRec ? Math.round((tRec - tDesp) / tRec * 100) + "%" : "—"} />
       </div>
+      <ControleClientesCard />
       <Card style={{ padding: 0 }}>
         <div className="card-head"><div className="section-title" style={{ margin: 0 }}>Resultado mês a mês</div></div>
         <div className="scroll">
@@ -1636,7 +2033,8 @@ function EquipeView() {
           </tbody>
         </table>
       </Card>
-      <Card><div className="section-title">Níveis de acesso</div><div className="small"><p><b>Sócio(a):</b> acesso total, inclusive equipe e dados do escritório.</p><p><b>Financeiro:</b> lança, dá baixa, cria guias, clientes e contas.</p><p style={{ marginBottom: 0 }}><b>Somente consulta:</b> vê tudo, mas não altera nada.</p></div></Card>
+      <AcessoFinanceiroCard />
+      <Card><div className="section-title">Níveis de acesso</div><div className="small"><p><b>Sócio(a):</b> acesso total, inclusive equipe e dados do escritório.</p><p><b>Financeiro:</b> lança, dá baixa, cria guias, clientes e contas.</p><p><b>Somente consulta:</b> vê tudo, mas não altera nada.</p><p style={{ marginBottom: 0 }}><b>Sem acesso:</b> tem login, mas não entra no financeiro.</p></div></Card>
       {novo && (
         <Modal title="Adicionar pessoa" onClose={() => setNovo(null)}>
           <form onSubmit={salvar}>
@@ -1662,6 +2060,8 @@ function ConfigView() {
   const [p0, setP0] = useState(""), [p1, setP1] = useState(""), [p2, setP2] = useState(""), [msgPin, setMsgPin] = useState("");
   const [esc_, setEsc] = useState(null); const [msgEsc, setMsgEsc] = useState("");
   const [nc, setNc] = useState({ tipo: "receita", nome: "" });
+  const tema = me.tema || "";
+  async function mudarTema(t) { try { localStorage.setItem("md_fin_tema", t); } catch (e) {} aplicarTema(t); try { await db.doc("colaboradores/" + me.id).update({ tema: t }); } catch (e) {} }
   useEffect(() => { if (!esc_) setEsc({ razao: "Moutta & Dinelis Advogados Associados", cnpj: "", pix: "", banco: "", endereco: "", telefone: "", email: "", ...config }); }, [config]);
   async function trocarPin() {
     if (auth) {
@@ -1687,6 +2087,14 @@ function ConfigView() {
           <div className="row2"><Field label="Nova senha"><input type="password" value={p1} onChange={e => setP1(e.target.value)} autoComplete="new-password" /></Field><Field label="Confirmar"><input type="password" value={p2} onChange={e => setP2(e.target.value)} autoComplete="new-password" /></Field></div>
           {msgPin && <div className="small gold-t" style={{ marginBottom: 8 }}>{msgPin}</div>}
           <Button small icon="key" onClick={trocarPin}>Atualizar senha</Button>
+        </Card>
+        <Card>
+          <div className="section-title">Aparência</div>
+          <div className="small muted" style={{ marginBottom: 12 }}>Escolha entre tela clara ou escura. “Automático” segue a configuração do seu computador ou celular.</div>
+          <div className="seg" role="radiogroup" aria-label="Tema">
+            {[["", "Automático"], ["light", "Clara"], ["dark", "Escura"]].map(([k, l]) => <button key={k || "auto"} type="button" role="radio" aria-checked={tema === k} className={cx(tema === k && "on")} onClick={() => mudarTema(k)}>{l}</button>)}
+          </div>
+          <div className="tema-prev"><span className="tp tp-l">Aa</span><span className="tp tp-d">Aa</span></div>
         </Card>
         <Card>
           <div className="section-title">Categorias personalizadas</div>
@@ -2012,6 +2420,352 @@ function CobrancaView({ onPix }) {
 }
 
 /* ============================================================
+   HONORÁRIOS MENSAIS, COBRANÇAS DA COMPETÊNCIA, BOLETO AVULSO
+============================================================ */
+const TIPOS_COBRANCA = ["Honorário", "Honorário de êxito", "Consultoria", "Serviço avulso", "Acordo / parcela", "Reembolso de custas"];
+LIBS.jspdf = ["https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"];
+function compLabel(c) { if (!c) return "—"; const [y, m] = c.split("-"); return `${MESES_LONGOS[+m - 1]} de ${y}`; }
+function compDe(l) { return l.competencia || mesKey(l.vencimento); }
+function situacaoCob(l) { const st = statusOf(l); return st === "pago" ? "pago" : st === "vencido" ? "atrasada" : st === "cancelado" ? "cancelada" : "pendente"; }
+const SIT_LBL = { pago: "Pago", atrasada: "Atrasada", pendente: "Pendente", cancelada: "Cancelada" };
+
+async function salvarArquivo(downloads, filename, blob) {
+  if (downloads) return downloads.save({ filename, data: blob });
+  throw new Error("sem-download");
+}
+async function exportarXLSX(downloads, filename, abas) {
+  await loadLib("xlsx");
+  const X = window.XLSX; const wb = X.utils.book_new();
+  abas.forEach(a => { const ws = X.utils.aoa_to_sheet(a.linhas); ws["!cols"] = a.linhas[0].map((_, i) => ({ wch: Math.min(48, Math.max(10, ...a.linhas.map(r => String(r[i] ?? "").length))) })); X.utils.book_append_sheet(wb, ws, a.nome.slice(0, 31)); });
+  const buf = X.write(wb, { type: "array", bookType: "xlsx" });
+  await salvarArquivo(downloads, filename, new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+}
+let _logoPng = null;
+function logoPng() {
+  if (_logoPng) return _logoPng;
+  return (_logoPng = new Promise(ok => {
+    const img = new Image(); img.onload = () => { const c = document.createElement("canvas"); c.width = c.height = 280; c.getContext("2d").drawImage(img, 0, 0, 280, 280); try { ok(c.toDataURL("image/png")); } catch (e) { ok(null); } }; img.onerror = () => ok(null); img.src = LOGO;
+  }));
+}
+/* Desenha uma página de cobrança no PDF */
+async function paginaCobranca(doc, l, cliente, cfg) {
+  const W = 210, M = 18;
+  const logo = await logoPng();
+  doc.setFillColor(10, 10, 11); doc.rect(0, 0, W, 38, "F");
+  if (logo) doc.addImage(logo, "PNG", M, 6, 26, 26);
+  doc.setTextColor(227, 200, 135); doc.setFont("times", "bold"); doc.setFontSize(18);
+  doc.text(cfg.razao || "Moutta & Dinelis Advogados Associados", M + 32, 17);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(200, 190, 165);
+  doc.text([cfg.cnpj ? "CNPJ " + cfg.cnpj : "", [cfg.telefone, cfg.email].filter(Boolean).join(" · ")].filter(Boolean), M + 32, 24);
+  doc.setTextColor(17, 17, 17); doc.setFont("times", "bold"); doc.setFontSize(20);
+  doc.text("Cobrança · " + (l.tipoCobranca || "Honorário"), M, 54);
+  doc.setDrawColor(184, 145, 63); doc.setLineWidth(0.6); doc.line(M, 58, W - M, 58);
+  const linhas = [
+    ["Cliente", cliente?.nome || "—"], ["CPF/CNPJ", cliente?.documento || "—"], ["Referente a", l.descricao || "—"],
+    ["Competência", compLabel(compDe(l))], ["Vencimento", dataBR(l.vencimento)], ["Situação", SIT_LBL[situacaoCob(l)]],
+  ];
+  doc.setFontSize(11); let y = 68;
+  linhas.forEach(([k, v]) => { doc.setFont("helvetica", "bold"); doc.setTextColor(110, 100, 90); doc.text(k, M, y); doc.setFont("helvetica", "normal"); doc.setTextColor(17, 17, 17); doc.text(doc.splitTextToSize(String(v), 120), M + 34, y); y += 8; });
+  doc.setFont("times", "bold"); doc.setFontSize(26); doc.setTextColor(17, 17, 17); doc.text(brl(l.valor), M, y + 8);
+  y += 20;
+  if (pixConfigurado(cfg) && l.status !== "pago") {
+    const payload = pixPayload({ tipo: cfg.pixTipo, chave: cfg.pix, nome: cfg.recebedor, cidade: cfg.cidade, valor: l.valor, txid: "MD" + String(l.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20) });
+    await loadLib("qr");
+    const q = window.qrcode(0, "M"); q.addData(payload); q.make();
+    const n = q.getModuleCount(), size = 58, cell = size / n;
+    doc.setFillColor(17, 17, 17);
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) doc.rect(M + c * cell, y + r * cell, cell + 0.05, cell + 0.05, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.text("Pague com PIX", M + size + 8, y + 6);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9.5);
+    doc.text(doc.splitTextToSize(`Abra o app do seu banco, escolha PIX > ler QR Code, ou use o copia e cola abaixo. Recebedor: ${cfg.recebedor} · chave ${cfg.pix}`, W - M * 2 - size - 8), M + size + 8, y + 13);
+    doc.setFont("courier", "normal"); doc.setFontSize(7.5);
+    doc.text(doc.splitTextToSize(payload, W - M * 2 - size - 8), M + size + 8, y + 32);
+    y += size + 10;
+  } else if (l.status === "pago") {
+    doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(45, 122, 82); doc.text(`Pago em ${dataBR(l.pagoEm)}. Obrigado!`, M, y); y += 10;
+  }
+  doc.setTextColor(110, 100, 90); doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
+  doc.text(doc.splitTextToSize([cfg.endereco, cfg.banco ? "Dados bancários: " + cfg.banco : ""].filter(Boolean).join(" · ") || " ", W - M * 2), M, 285);
+}
+async function pdfCobrancas(downloads, itens, clientesMap, cfg, filename) {
+  await loadLib("jspdf");
+  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+  for (let i = 0; i < itens.length; i++) { if (i) doc.addPage(); await paginaCobranca(doc, itens[i], clientesMap[itens[i].clienteId], cfg); }
+  await salvarArquivo(downloads, filename, doc.output("blob"));
+}
+async function pdfRelatorio(downloads, titulo, secoes, filename, cfg) {
+  await loadLib("jspdf");
+  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+  const W = 210, M = 14; let y = 18;
+  const logo = await logoPng(); if (logo) doc.addImage(logo, "PNG", M, 8, 16, 16);
+  doc.setFont("times", "bold"); doc.setFontSize(16); doc.text(cfg.razao || "Moutta & Dinelis Advogados Associados", M + 20, 15);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.text(titulo, M + 20, 21); y = 32;
+  const cols = [M, M + 92, M + 128, M + 154];
+  for (const s of secoes) {
+    if (y > 260) { doc.addPage(); y = 18; }
+    doc.setFont("times", "bold"); doc.setFontSize(13); doc.setTextColor(17, 17, 17); doc.text(`${s.nome} (${s.itens.length}) · ${brl(s.itens.reduce((a, l) => a + l.valor, 0))}`, M, y); y += 6;
+    doc.setFillColor(17, 17, 17); doc.rect(M, y - 4, W - M * 2, 6, "F"); doc.setTextColor(227, 200, 135); doc.setFont("helvetica", "bold"); doc.setFontSize(8.5);
+    ["Cliente", "Vencimento", "Valor", "Situação"].forEach((h, i) => doc.text(h, cols[i] + 1, y)); y += 6;
+    doc.setFont("helvetica", "normal"); doc.setTextColor(17, 17, 17);
+    if (!s.itens.length) { doc.text("Nenhum cliente nesta situação.", M + 1, y); y += 6; }
+    for (const r of s.itens) {
+      if (y > 282) { doc.addPage(); y = 18; }
+      doc.text(doc.splitTextToSize(r.cliente, 88)[0], cols[0] + 1, y); doc.text(dataBR(r.vencimento), cols[1] + 1, y); doc.text(brl(r.valor), cols[2] + 1, y); doc.text(SIT_LBL[r.sit], cols[3] + 1, y);
+      doc.setDrawColor(228, 223, 213); doc.line(M, y + 2, W - M, y + 2); y += 6;
+    }
+    y += 6;
+  }
+  await salvarArquivo(downloads, filename, doc.output("blob"));
+}
+
+function HonorarioMensalCard() {
+  const { db, downloads } = useCap();
+  const { me, clientes } = useData();
+  const pode = PAPEIS[me.papel]?.pode;
+  const [ed, setEd] = useState({}); const [busca, setBusca] = useState(""); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
+  const lista = clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).filter(c => !busca || norm(c.nome).includes(norm(busca)));
+  const val = c => ed[c.id] || { v: c.honorarioMensal ? centsToInput(c.honorarioMensal) : "", d: String(c.diaVencimento || 10) };
+  const sujo = c => { const e = ed[c.id]; return e && (parseMoney(e.v) !== (c.honorarioMensal || 0) || (parseInt(e.d) || 10) !== (c.diaVencimento || 10)); };
+  async function salvarUm(c) { const e = val(c); const dia = Math.max(1, Math.min(31, parseInt(e.d) || 10)); await db.doc("clientes/" + c.id).update({ honorarioMensal: parseMoney(e.v), diaVencimento: dia }); setEd(s => { const n = { ...s }; delete n[c.id]; return n; }); }
+  async function salvarTodos() { setBusy(true); const sujos = clientes.filter(sujo); for (const c of sujos) await salvarUm(c); setBusy(false); setMsg(`${sujos.length} ${sujos.length === 1 ? "cliente atualizado" : "clientes atualizados"}.`); }
+  async function excel() {
+    try { await exportarXLSX(downloads, `honorarios-mensais-${hojeISO()}.xlsx`, [{ nome: "Honorários", linhas: [["Cliente", "CPF/CNPJ", "Honorário mensal (R$)", "Dia de vencimento"], ...clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).map(c => [c.nome, c.documento || "", (c.honorarioMensal || 0) / 100, c.diaVencimento || ""])] }]); }
+    catch (e) { setMsg("Não foi possível gerar o Excel agora."); }
+  }
+  const total = clientes.reduce((s, c) => s + (c.honorarioMensal || 0), 0);
+  const nSujos = clientes.filter(sujo).length;
+  return (
+    <Card style={{ padding: 0 }}>
+      <div className="card-head wrap-head">
+        <div><div className="section-title" style={{ margin: 0 }}>Honorário mensal por cliente</div><div className="tiny muted">{clientes.filter(c => c.honorarioMensal > 0).length} clientes com honorário · {brl(total)} por mês</div></div>
+        <div className="btn-row">
+          {pode && <Button small icon="check" disabled={!nSujos || busy} onClick={salvarTodos}>{busy ? "Gravando…" : `Atualizar todos${nSujos ? " (" + nSujos + ")" : ""}`}</Button>}
+          <Button small variant="outline" icon="download" onClick={excel}>Exportar Excel</Button>
+        </div>
+      </div>
+      <div style={{ padding: "12px 20px 0" }}>
+        <div className="small muted" style={{ marginBottom: 10 }}>Altere os valores e dias que quiser na lista e clique em “Atualizar todos” para gravar tudo de uma vez.</div>
+        <div className="search-box" style={{ maxWidth: "none" }}><Icon name="search" size={16} /><input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar cliente…" aria-label="Buscar cliente" /></div>
+        {msg && <div className="note" style={{ marginTop: 10 }}>{msg}</div>}
+      </div>
+      <div className="hm-list">
+        {lista.length === 0 && <Empty>Cadastre ou importe clientes para definir os honorários.</Empty>}
+        {lista.map(c => { const e = val(c); return (
+          <div key={c.id} className={cx("hm-row", sujo(c) && "dirty")}>
+            <div className="hm-nome strong">{c.nome}</div>
+            <label className="hm-f"><span className="tiny muted">R$</span><input inputMode="decimal" disabled={!pode} value={e.v} placeholder="0,00" onChange={ev => setEd(s => ({ ...s, [c.id]: { ...e, v: ev.target.value.replace(/[^\d,.]/g, "") } }))} aria-label={"Honorário de " + c.nome} /></label>
+            <label className="hm-f dia"><span className="tiny muted">vence dia</span><input inputMode="numeric" disabled={!pode} value={e.d} onChange={ev => setEd(s => ({ ...s, [c.id]: { ...e, d: ev.target.value.replace(/\D/g, "").slice(0, 2) } }))} aria-label={"Dia de vencimento de " + c.nome} /></label>
+            {pode && <Button small variant="outline" disabled={!sujo(c)} onClick={() => salvarUm(c)}>{c.honorarioMensal ? "Atualizar" : "Definir"}</Button>}
+          </div>); })}
+      </div>
+    </Card>
+  );
+}
+function BoletoAvulsoCard({ compPadrao }) {
+  const { db } = useCap();
+  const { me, clientes, contas, acoes } = useData();
+  const [f, setF] = useState({ clienteId: "", tipo: "Serviço avulso", valor: "", competencia: compPadrao, vencimento: addDias(hojeISO(), 7), descricao: "" });
+  const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
+  if (!PAPEIS[me.papel]?.pode) return null;
+  async function emitir(e) {
+    e.preventDefault();
+    const valor = parseMoney(f.valor);
+    if (!f.clienteId) return setMsg("Selecione o cliente.");
+    if (valor <= 0) return setMsg("Informe o valor.");
+    setBusy(true);
+    const cli = clientes.find(c => c.id === f.clienteId);
+    const r = await db.collection("lancamentos").add({
+      tipo: "receita", descricao: f.descricao.trim() || `${f.tipo} — ${compLabel(f.competencia)}`, clienteId: f.clienteId, categoria: f.tipo.startsWith("Honorário") ? (f.tipo === "Honorário de êxito" ? "Honorários de êxito" : "Honorários contratuais") : f.tipo === "Consultoria" ? "Consultoria jurídica" : f.tipo === "Reembolso de custas" ? "Reembolso de custas" : "Outras receitas",
+      contaId: contas[0]?.id || null, valor, vencimento: f.vencimento, forma: "PIX", processo: "", obs: "", status: "pendente", pagoEm: null, valorPago: null,
+      tipoCobranca: f.tipo, competencia: f.competencia, avulso: true, criadoEm: Date.now(), criadoPor: me.nome,
+    });
+    setBusy(false); setMsg(`Cobrança de ${brl(valor)} emitida para ${cli?.nome}. Ela aparece em “Cobranças da competência”, com PIX e PDF.`);
+    setF({ ...f, valor: "", descricao: "" });
+  }
+  return (
+    <Card>
+      <div className="section-title">Emitir boleto avulso</div>
+      <div className="small muted" style={{ marginBottom: 12 }}>Para o honorário mensal, use “Gerar cobranças do mês” abaixo. Este é para uma cobrança pontual. O PDF sai com QR Code PIX do escritório.</div>
+      <form onSubmit={emitir} className="boleto-grid">
+        <Field label="Cliente"><select value={f.clienteId} onChange={e => setF({ ...f, clienteId: e.target.value })}><option value="">Selecionar…</option>{clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></Field>
+        <Field label="Tipo"><select value={f.tipo} onChange={e => setF({ ...f, tipo: e.target.value })}>{TIPOS_COBRANCA.map(t => <option key={t}>{t}</option>)}</select></Field>
+        <Field label="Valor (R$)"><MoneyInput value={f.valor} onChange={v => setF({ ...f, valor: v })} /></Field>
+        <Field label="Competência"><input type="month" value={f.competencia} onChange={e => setF({ ...f, competencia: e.target.value })} /></Field>
+        <Field label="Vencimento"><input type="date" value={f.vencimento} onChange={e => setF({ ...f, vencimento: e.target.value })} /></Field>
+        <Field label="Descrição (opcional)"><input value={f.descricao} onChange={e => setF({ ...f, descricao: e.target.value })} placeholder="Ex.: Elaboração de contrato" /></Field>
+        <div className="boleto-btn"><Button type="submit" icon="guia" disabled={busy}>{busy ? "Emitindo…" : "Emitir boleto"}</Button></div>
+      </form>
+      {msg && <div className="note" style={{ marginTop: 8 }}>{msg}</div>}
+    </Card>
+  );
+}
+function RelatorioSituacaoCard({ comps }) {
+  const { downloads } = useCap();
+  const { lancamentos, clientesMap, config } = useData();
+  const [comp, setComp] = useState(comps[0] || mesKey(hojeISO())); const [fmt, setFmt] = useState("xlsx"); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
+  useEffect(() => { if (comps.length && !comps.includes(comp)) setComp(comps[0]); }, [comps.join()]);
+  const cobs = lancamentos.filter(l => l.tipo === "receita" && compDe(l) === comp && l.status !== "cancelado").map(l => ({ cliente: clientesMap[l.clienteId]?.nome || l.descricao, documento: clientesMap[l.clienteId]?.documento || "", vencimento: l.vencimento, valor: l.valor, sit: situacaoCob(l), tipo: l.tipoCobranca || l.categoria, pagoEm: l.pagoEm })).sort((a, b) => a.cliente.localeCompare(b.cliente));
+  const grupos = { pago: "Em dia / pagos", atrasada: "Atrasados", pendente: "Pendentes" };
+  async function gerar(qual) {
+    setBusy(true); setMsg("");
+    const secs = (qual === "todas" ? Object.keys(grupos) : [qual]).map(k => ({ nome: grupos[k], itens: cobs.filter(c => c.sit === k) }));
+    const base = `clientes-${qual === "todas" ? "todas-situacoes" : qual}-${comp}`;
+    try {
+      if (fmt === "xlsx") {
+        const cab = ["Cliente", "CPF/CNPJ", "Tipo", "Vencimento", "Valor (R$)", "Situação", "Pago em"];
+        const linha = c => [c.cliente, c.documento, c.tipo, dataBR(c.vencimento), c.valor / 100, SIT_LBL[c.sit], c.pagoEm ? dataBR(c.pagoEm) : ""];
+        const abas = qual === "todas" ? [{ nome: "Geral", linhas: [cab, ...cobs.map(linha)] }, ...secs.map(s => ({ nome: s.nome.replace("/", "-"), linhas: [cab, ...s.itens.map(linha)] }))] : [{ nome: secs[0].nome.replace("/", "-"), linhas: [cab, ...secs[0].itens.map(linha)] }];
+        await exportarXLSX(downloads, base + ".xlsx", abas);
+      } else await pdfRelatorio(downloads, `Clientes por situação · competência ${compLabel(comp)}`, secs, base + ".pdf", config);
+    } catch (e) { setMsg("Não foi possível gerar o arquivo agora."); }
+    setBusy(false);
+  }
+  return (
+    <Card>
+      <div className="section-title">Relatório de clientes por situação</div>
+      <div className="small muted" style={{ marginBottom: 12 }}>Gera, em Excel ou PDF, a lista de clientes de cada situação de cobrança. “Todas juntas” traz tudo: no Excel, uma aba geral e uma aba para cada situação; no PDF, uma seção para cada situação. Cobranças canceladas não entram.</div>
+      <div className="btn-row">
+        <select className="fselect" value={comp} onChange={e => setComp(e.target.value)} aria-label="Competência">{(comps.length ? comps : [comp]).map(c => <option key={c} value={c}>Competência {c}</option>)}</select>
+        <select className="fselect" value={fmt} onChange={e => setFmt(e.target.value)} aria-label="Formato"><option value="xlsx">Excel</option><option value="pdf">PDF</option></select>
+        <Button small variant="outline" icon="file" disabled={busy} onClick={() => gerar("pago")}>Em dia / pagos</Button>
+        <Button small variant="outline" icon="file" disabled={busy} onClick={() => gerar("atrasada")}>Atrasados</Button>
+        <Button small variant="outline" icon="file" disabled={busy} onClick={() => gerar("pendente")}>Pendentes</Button>
+        <Button small icon="download" disabled={busy} onClick={() => gerar("todas")}>Todas juntas</Button>
+      </div>
+      {msg && <div className="note neg" style={{ marginTop: 10 }}>{msg}</div>}
+    </Card>
+  );
+}
+function CobrancasCompetenciaCard({ comp, setComp }) {
+  const { db, downloads } = useCap();
+  const { me, lancamentos, clientes, clientesMap, contas, config, acoes } = useData();
+  const pode = PAPEIS[me.papel]?.pode;
+  const [vencMes, setVencMes] = useState(mesKey(addMeses(comp + "-01", 1)));
+  const [busca, setBusca] = useState(""); const [ordem, setOrdem] = useState("vencimento"); const [fSit, setFSit] = useState("");
+  const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const [confirm, setConfirm] = useState(false); const [delId, setDelId] = useState(null);
+  useEffect(() => { setVencMes(mesKey(addMeses(comp + "-01", 1))); setConfirm(false); }, [comp]);
+  const todas = lancamentos.filter(l => l.tipo === "receita" && compDe(l) === comp && l.status !== "cancelado" && (l.tipoCobranca || l.competencia));
+  const lista = todas.filter(l => (!busca || norm(clientesMap[l.clienteId]?.nome || l.descricao).includes(norm(busca))) && (!fSit || situacaoCob(l) === fSit)).sort((a, b) => {
+    if (ordem === "nome") return (clientesMap[a.clienteId]?.nome || "").localeCompare(clientesMap[b.clienteId]?.nome || "");
+    if (ordem === "valor") return b.valor - a.valor;
+    if (ordem === "situacao") return ["atrasada", "pendente", "pago"].indexOf(situacaoCob(a)) - ["atrasada", "pendente", "pago"].indexOf(situacaoCob(b));
+    return a.vencimento.localeCompare(b.vencimento);
+  });
+  const cnt = s => todas.filter(l => situacaoCob(l) === s).length;
+  async function gerarMes() {
+    setBusy(true); setMsg("");
+    const ja = new Set(todas.filter(l => l.tipoCobranca === "Honorário" && !l.avulso).map(l => l.clienteId));
+    const alvo = clientes.filter(c => c.honorarioMensal > 0 && !ja.has(c.id));
+    const [y, m] = vencMes.split("-").map(Number); const ult = new Date(y, m, 0).getDate();
+    for (const c of alvo) {
+      await db.collection("lancamentos").add({
+        tipo: "receita", descricao: `Honorário mensal — ${compLabel(comp)}`, clienteId: c.id, categoria: "Honorários contratuais", contaId: contas[0]?.id || null,
+        valor: c.honorarioMensal, vencimento: `${vencMes}-${pad(Math.min(c.diaVencimento || 10, ult))}`, forma: "PIX", processo: "", obs: "", status: "pendente", pagoEm: null, valorPago: null,
+        tipoCobranca: "Honorário", competencia: comp, criadoEm: Date.now(), criadoPor: me.nome,
+      });
+    }
+    setBusy(false);
+    setMsg(alvo.length ? `${alvo.length} ${alvo.length === 1 ? "cobrança gerada" : "cobranças geradas"} para ${compLabel(comp)}.` : clientes.some(c => c.honorarioMensal > 0) ? "Todos os clientes com honorário já têm cobrança nesta competência." : "Nenhum cliente tem honorário mensal definido. Defina os valores no quadro acima.");
+  }
+  async function pdfTodos() {
+    if (!lista.length) return; setBusy(true); setMsg("Gerando o PDF…");
+    try { await pdfCobrancas(downloads, lista, clientesMap, config, `cobrancas-${comp}.pdf`); setMsg(`PDF com ${lista.length} cobranças gerado.`); } catch (e) { setMsg("Não foi possível gerar o PDF agora."); }
+    setBusy(false);
+  }
+  async function pdfUm(l) { try { await pdfCobrancas(downloads, [l], clientesMap, config, `cobranca-${norm(clientesMap[l.clienteId]?.nome || "cliente").replace(/ /g, "-")}-${comp}.pdf`); } catch (e) { setMsg("Não foi possível gerar o PDF agora."); } }
+  async function excluirTodos() {
+    setBusy(true); const alvo = todas.filter(l => l.status !== "pago");
+    for (const l of alvo) await db.doc("lancamentos/" + l.id).delete();
+    setBusy(false); setConfirm(false); setMsg(`${alvo.length} cobranças em aberto excluídas. As já pagas foram mantidas.`);
+  }
+  async function marcar(l) {
+    if (l.status === "pago") await db.doc("lancamentos/" + l.id).update({ status: "pendente", pagoEm: null, valorPago: null, atualizadoPor: me.nome, atualizadoEm: Date.now() });
+    else await db.doc("lancamentos/" + l.id).update({ status: "pago", pagoEm: hojeISO(), valorPago: l.valor, baixadoPor: me.nome, atualizadoEm: Date.now() });
+  }
+  async function excluir(l) { await db.doc("lancamentos/" + l.id).delete(); setDelId(null); }
+  return (
+    <Card style={{ padding: 0 }}>
+      <div className="card-head wrap-head">
+        <div className="section-title" style={{ margin: 0 }}>Cobranças da competência</div>
+        <div className="btn-row">
+          <label className="mini-f"><span className="tiny muted">Competência</span><input type="month" className="fselect" value={comp} onChange={e => e.target.value && setComp(e.target.value)} /></label>
+          <label className="mini-f"><span className="tiny muted">Vencimento</span><input type="month" className="fselect" value={vencMes} onChange={e => e.target.value && setVencMes(e.target.value)} /></label>
+        </div>
+      </div>
+      <div style={{ padding: "14px 20px 4px" }}>
+        <div className="btn-row" style={{ marginBottom: 12 }}>
+          {pode && <Button small icon="repeat" disabled={busy} onClick={gerarMes}>Gerar cobranças do mês</Button>}
+          <Button small variant="outline" icon="download" disabled={busy || !lista.length} onClick={pdfTodos}>Baixar todos em PDF</Button>
+          {pode && (!confirm ? <Button small variant="danger" icon="trash" disabled={busy || !todas.length} onClick={() => setConfirm(true)}>Excluir todos</Button>
+            : <span className="btn-row"><span className="small">Excluir as {todas.filter(l => l.status !== "pago").length} cobranças em aberto de {compLabel(comp)}?</span><Button small variant="danger" onClick={excluirTodos}>Sim, excluir</Button><Button small variant="outline" onClick={() => setConfirm(false)}>Não</Button></span>)}
+        </div>
+        <div className="toolbar" style={{ marginBottom: 6 }}>
+          <div className="search-box" style={{ maxWidth: "none" }}><Icon name="search" size={16} /><input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar por nome do cliente…" aria-label="Buscar por cliente" /></div>
+          <select className="fselect" value={fSit} onChange={e => setFSit(e.target.value)} aria-label="Situação"><option value="">Todas ({todas.length})</option><option value="atrasada">Atrasadas ({cnt("atrasada")})</option><option value="pendente">Pendentes ({cnt("pendente")})</option><option value="pago">Pagas ({cnt("pago")})</option></select>
+          <select className="fselect" value={ordem} onChange={e => setOrdem(e.target.value)} aria-label="Ordenar"><option value="vencimento">Ordenar por vencimento</option><option value="nome">Ordenar por nome</option><option value="valor">Ordenar por valor</option><option value="situacao">Ordenar por situação</option></select>
+        </div>
+        {msg && <div className="note" style={{ margin: "8px 0" }}>{msg}</div>}
+        <div className="small muted">{todas.length} cobranças · {brl(todas.reduce((s, l) => s + l.valor, 0))} · recebido {brl(todas.filter(l => l.status === "pago").reduce((s, l) => s + (l.valorPago ?? l.valor), 0))}</div>
+      </div>
+      <div className="cob-list">
+        {lista.length === 0 && <Empty>Nenhuma cobrança em {compLabel(comp)}. {pode && "Use “Gerar cobranças do mês” ou emita um boleto avulso."}</Empty>}
+        {lista.map(l => { const s = situacaoCob(l); return (
+          <div key={l.id} className="cob-row">
+            <button className="cob-main" onClick={() => acoes.abrir(l)}>
+              <span className="strong">{clientesMap[l.clienteId]?.nome || l.descricao}</span>
+              <span className="tiny muted">Vence {dataBR(l.vencimento)} · {brl(l.valor)}{l.status === "pago" ? " · pago em " + dataBR(l.pagoEm) : ""}</span>
+            </button>
+            <div className="cob-acts">
+              <span className="tag tag-tipo">{l.tipoCobranca || "Honorário"}</span>
+              <span className={cx("pill", s === "pago" ? "st-pago" : s === "atrasada" ? "st-venc" : "st-pend")}><span className="pill-dot" />{SIT_LBL[s]}</span>
+              {l.status !== "pago" && <Button small variant="outline" icon="pix" onClick={() => acoes.pix([l])}>Ver PIX</Button>}
+              <Button small variant="outline" icon="file" onClick={() => pdfUm(l)}>PDF</Button>
+              {pode && <Button small variant={l.status === "pago" ? "outline" : "primary"} icon={l.status === "pago" ? undefined : "check"} onClick={() => marcar(l)}>{l.status === "pago" ? "Reverter" : "Marcar pago"}</Button>}
+              {pode && (delId === l.id ? <Button small variant="danger" onClick={() => excluir(l)}>Confirmar</Button> : <Button small variant="danger" onClick={() => setDelId(l.id)}>Excluir</Button>)}
+            </div>
+          </div>); })}
+      </div>
+    </Card>
+  );
+}
+function HonorariosView() {
+  const { lancamentos } = useData();
+  const [comp, setComp] = useState(mesKey(hojeISO()));
+  const comps = [...new Set([mesKey(hojeISO()), ...lancamentos.filter(l => l.tipo === "receita" && (l.competencia || l.tipoCobranca)).map(compDe)])].sort().reverse();
+  return (
+    <div className="stack-v">
+      <div className="page-head"><div><h1>Honorários mensais</h1><div className="page-sub">Honorário por cliente, cobranças do mês com PIX e PDF, boletos avulsos e relatórios por situação.</div></div></div>
+      <HonorarioMensalCard />
+      <BoletoAvulsoCard compPadrao={comp} />
+      <RelatorioSituacaoCard comps={comps} />
+      <CobrancasCompetenciaCard comp={comp} setComp={setComp} />
+    </div>
+  );
+}
+function AcessoFinanceiroCard() {
+  const { db } = useCap();
+  const { me, colaboradores } = useData();
+  const admin = PAPEIS[me.papel]?.admin;
+  async function mudar(c, on) { await db.doc("colaboradores/" + c.id).update({ papel: on ? "financeiro" : "semacesso" }); }
+  return (
+    <Card>
+      <div className="section-title">Acesso financeiro por colaborador(a)</div>
+      <div className="small muted" style={{ marginBottom: 10 }}>Quem estiver marcado aqui vê e mexe no financeiro como gestora (valores, chave PIX, PDF, Excel e exclusão de cobrança). Desmarcado, a pessoa não entra no financeiro.</div>
+      {colaboradores.map(c => {
+        const socio = c.papel === "socio"; const on = socio || c.papel === "financeiro";
+        return (
+          <label key={c.id} className="acc-row">
+            <span><b>{c.nome}</b> <span className="muted">— {PAPEIS[c.papel]?.label || ""}</span></span>
+            <span className="acc-r"><span className="tiny muted">{socio ? "Sócio(a)" : on ? "Acesso de gestora" : c.papel === "consulta" ? "Somente consulta" : "Sem acesso"}</span>
+              <input type="checkbox" checked={on} disabled={!admin || socio || c.id === me.id} onChange={e => mudar(c, e.target.checked)} /></span>
+          </label>
+        );
+      })}
+    </Card>
+  );
+}
+
+/* ============================================================
    ASSISTENTE FINANCEIRO (IA)
 ============================================================ */
 function contexto(me, d) {
@@ -2082,6 +2836,12 @@ function Assistente() {
    APP
 ============================================================ */
 const TITULOS = Object.fromEntries(NAV.map(n => [n.id, n.label]));
+function aplicarTema(t) {
+  try { if (!t) t = localStorage.getItem("md_fin_tema") || ""; } catch (e) {}
+  const r = document.documentElement;
+  if (t === "light" || t === "dark") r.setAttribute("data-theme", t); else if (r.dataset.mdTema) r.removeAttribute("data-theme");
+  r.dataset.mdTema = t || "";
+}
 function lerHash() { const h = (location.hash || "").slice(1); return NAV.some(n => n.id === h) || h === "guia" ? h : "painel"; }
 function AppShell({ me, onLogout }) {
   const [view, setView] = useState(lerHash());
@@ -2123,6 +2883,10 @@ function AppShell({ me, onLogout }) {
     lancamentos.filter(l => statusOf(l) === "pendente" && diffDias(l.vencimento) >= 0 && diffDias(l.vencimento) <= 2).forEach(l => a.push({ tipo: "gold", l, texto: `${diffDias(l.vencimento) === 0 ? "Vence hoje" : "Vence em " + diffDias(l.vencimento) + "d"}: ${l.descricao} · ${brl(l.valor)}` }));
     return a;
   }, [lancamentos]);
+  useEffect(() => { aplicarTema(meAtual.tema); }, [meAtual.tema]);
+  if (PAPEIS[meAtual.papel]?.bloqueado) return (
+    <div className="login-wrap"><div className="login-card"><div className="login-brand"><Logo size={100} /><div className="login-title" style={{ fontSize: 30 }}>Sem acesso</div><div className="login-sub">{meAtual.nome}, seu acesso ao financeiro não está liberado. Peça a um sócio(a).</div></div><Button variant="outline" style={{ width: "100%", justifyContent: "center" }} onClick={onLogout}>Sair</Button></div></div>
+  );
   const lAtual = modal && modal.l ? (lancamentos.find(x => x.id === modal.l.id) || modal.l) : null;
   return (
     <DataCtx.Provider value={data}>
@@ -2139,6 +2903,7 @@ function AppShell({ me, onLogout }) {
             {loading && lancamentos.length === 0 ? <div className="center-loading"><div className="spin" />Carregando dados financeiros…</div> : (
               <>
                 {view === "painel" && <PainelView go={go} />}
+                {view === "honorarios" && <HonorariosView />}
                 {view === "receber" && <LancamentosView key="r" tipo="receita" search={search} setSearch={setSearch} />}
                 {view === "pagar" && <LancamentosView key="p" tipo="despesa" search={search} setSearch={setSearch} />}
                 {view === "guias" && <GuiasView search={search} setSearch={setSearch} abrirGuia={abrirGuia} />}
@@ -2296,4 +3061,5 @@ function App() {
   if (caps.status === "loading") return <div className="center-loading full"><img src={LOGO} width="90" height="90" alt="" style={{ borderRadius: 999 }} /><div className="spin" /></div>;
   return <CapCtx.Provider value={caps}>{!me ? <LoginScreen onLogin={login} /> : !me.senhaHash ? <TrocarSenhaObrigatoria me={me} onDone={login} /> : <AppShell me={me} onLogout={logout} />}</CapCtx.Provider>;
 }
+aplicarTema();
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);
