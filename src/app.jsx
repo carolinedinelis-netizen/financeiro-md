@@ -2322,7 +2322,7 @@ function CobrancaView({ onPix }) {
   return (
     <div className="stack-v">
       <div className="page-head"><div><h1>Cobrança e conciliação</h1><div className="page-sub">Honorários por cliente, cobrança via PIX do escritório e conferência do extrato bancário.</div></div></div>
-      <div className="note">O PIX gerado aqui é <b>estático</b>: o mesmo tipo de QR/código para cada cobrança, com o valor já embutido, usando a própria chave PIX do escritório, sem custo. Ele <b>não confirma o pagamento sozinho</b>: alguém da equipe confere o extrato e marca a cobrança como paga, ou anexa o extrato em “Conciliar extrato bancário” e a plataforma sugere quem já pagou.</div>
+      <div className="note">O PIX gerado aqui é <b>estático</b>: o mesmo tipo de QR/código para cada cobrança, com o valor já embutido, usando a própria chave PIX do escritório, sem custo. Ele <b>não confirma o pagamento sozinho</b>: alguém da equipe confere o extrato e marca a cobrança como paga, ou anexa o extrato em “Conciliar extrato bancário”, e a plataforma já baixa sozinha os pagamentos que identificar com certeza.</div>
       <ConciliacaoCard />
       <div className="grid-2">
         <PixConfigCard />
@@ -2793,7 +2793,7 @@ function HonorariosView() {
   return (
     <div className="stack-v">
       <div className="page-head"><div><h1>Honorários mensais</h1><div className="page-sub">Honorários por cliente e cobrança via PIX do escritório.</div></div></div>
-      <div className="note">O PIX gerado aqui é <b>estático</b> (o valor já vai embutido em cada cobrança) e funciona com a própria chave PIX do escritório, sem custo. Ele <b>não confirma pagamento sozinho</b>: alguém da equipe confere o extrato e marca a cobrança como paga, ou anexa o extrato em “Cobrança e conciliação” e a plataforma sugere quem já pagou.</div>
+      <div className="note">O PIX gerado aqui é <b>estático</b> (o valor já vai embutido em cada cobrança) e funciona com a própria chave PIX do escritório, sem custo. Ele <b>não confirma pagamento sozinho</b>: alguém da equipe confere o extrato e marca a cobrança como paga, ou anexa o extrato em “Cobrança e conciliação”, e a plataforma já baixa sozinha os pagamentos que identificar com certeza.</div>
       <HonorarioMensalCard />
       <BoletoAvulsoCard comp={comp} setComp={setComp} />
       <RelatorioSituacaoCard comp={comp} />
@@ -2900,7 +2900,7 @@ function ConciliacaoCard() {
   const { docs: extrato } = useCollection("extrato");
   const { docs: pagadores } = useCollection("pagadores");
   const pode = PAPEIS[me.papel]?.pode;
-  const [lendo, setLendo] = useState(false); const [aviso, setAviso] = useState(null);
+  const [lendo, setLendo] = useState(false); const [aviso, setAviso] = useState(null); const [autoMsg, setAutoMsg] = useState(null);
   const [desmarcados, setDesmarcados] = useState(new Set()); const [mandarConferir, setMandarConferir] = useState(new Set());
   const [escolhas, setEscolhas] = useState({}); const [salvando, setSalvando] = useState(null); const [verNao, setVerNao] = useState(false);
   const [contaId, setContaId] = useState("");
@@ -2911,11 +2911,35 @@ function ConciliacaoCard() {
   const pendentes = extrato.filter(e => (e.status === "aberto" || e.status === "pendente") && e.valor > 0).sort((a, b) => a.data.localeCompare(b.data));
   const resultado = useMemo(() => {
     const r = conciliarExtrato(pendentes, lancamentos, clientes, pagadores, chaveEsc);
-    r.forEach(it => { if (it.situacao === "sugerido" && mandarConferir.has(it.e.id)) { it.situacao = "conferir"; it.motivo = "Você marcou que essa sugestão não está certa. Escolha a cobrança certa ou ignore."; } });
+    r.forEach(it => { if (it.situacao === "sugerido" && (mandarConferir.has(it.e.id) || it.e.noAuto)) { it.situacao = "conferir"; it.motivo = "Essa baixa automática foi revertida. Escolha a cobrança certa ou ignore."; } });
     return r;
   }, [pendentes.map(e => e.id).join(), lancamentos, clientes, pagadores, mandarConferir, chaveEsc.join()]);
   const sugeridos = resultado.filter(i => i.situacao === "sugerido"), conferir = resultado.filter(i => i.situacao === "conferir"), naoId = resultado.filter(i => i.situacao === "nao_identificado");
   const selecionados = sugeridos.filter(i => !desmarcados.has(i.e.id));
+  // Pedido da Caroline: o que o extrato identificar com certeza já é baixado como pago, sem confirmação.
+  const processados = useRef(new Set());
+  useEffect(() => {
+    if (!pode || salvando) return;
+    const novos = sugeridos.filter(it => !processados.current.has(it.e.id));
+    if (!novos.length) return;
+    novos.forEach(it => processados.current.add(it.e.id));
+    (async () => {
+      setSalvando("auto"); let ok = 0; const erros = [];
+      for (const it of novos) { try { await confirmar(it, it.ids, true); ok++; } catch (err) { erros.push(err.message || String(err)); } }
+      setSalvando(null);
+      if (ok || erros.length) setAutoMsg(m => ({ ok: !erros.length, n: (m?.n || 0) + ok, t: `${(m?.n || 0) + ok} pagamento(s) identificado(s) e já marcado(s) como pago(s) automaticamente.${erros.length ? ` ${erros.length} com erro: ${erros.join("; ")}` : ""}` }));
+    })();
+  }, [sugeridos.map(i => i.e.id).join(), pode]);
+  const autoBaixados = extrato.filter(e => e.status === "conciliado" && e.auto).sort((a, b) => (b.resolvidoEm || 0) - (a.resolvidoEm || 0)).slice(0, 30);
+  async function reverterAuto(e) {
+    setSalvando(e.id);
+    try {
+      for (const id of e.cobrancaIds || []) { const c = lancamentos.find(x => x.id === id); if (c && c.conciliadoExtrato === e.id) await db.doc("lancamentos/" + id).update({ status: "pendente", pagoEm: null, valorPago: null, conciliadoExtrato: null, atualizadoPor: me.nome, atualizadoEm: Date.now() }); }
+      await db.doc("extrato/" + e.id).update({ status: "aberto", auto: false, noAuto: true, cobrancaIds: [], revertidoPor: me.nome, revertidoEm: Date.now() });
+      setAviso({ ok: true, t: "Baixa revertida. A entrada voltou para “Para conferir”." });
+    } catch (err) { setAviso({ ok: false, t: "Não consegui reverter: " + (err.message || err) }); }
+    setSalvando(null);
+  }
   const descCob = c => c ? `${clientesMap[c.clienteId]?.nome || "Cliente"} · ${c.tipoCobranca || c.categoria || "Honorário"} ${compDe(c)} · vence ${dataBR(c.vencimento)} · ${brl(c.valor)}` : "Cobrança";
   async function anexar(ev) {
     const f = ev.target.files?.[0]; ev.target.value = ""; if (!f) return;
@@ -2937,14 +2961,14 @@ function ConciliacaoCard() {
     }
     setLendo(false);
   }
-  async function confirmar(it, ids) {
+  async function confirmar(it, ids, auto) {
     const e = it.e; if (!ids.length) return;
     const nota = `Baixa pelo extrato bancário: ${dataBR(e.data)} · ${brl(e.valor)} · ${e.descricao}`.slice(0, 300);
     for (const id of ids) {
       const c = lancamentos.find(x => x.id === id);
       await db.doc("lancamentos/" + id).update({ status: "pago", pagoEm: e.data, valorPago: ids.length === 1 ? e.valor : (c?.valor ?? 0), contaId: e.contaId || c?.contaId || null, forma: "PIX", conciliadoExtrato: e.id, obs: c?.obs ? `${c.obs}\n${nota}` : nota, baixadoPor: me.nome, atualizadoEm: Date.now() });
     }
-    await db.doc("extrato/" + e.id).update({ status: "conciliado", cobrancaIds: ids, resolvidoEm: Date.now(), resolvidoPor: me.nome });
+    await db.doc("extrato/" + e.id).update({ status: "conciliado", cobrancaIds: ids, auto: !!auto, resolvidoEm: Date.now(), resolvidoPor: auto ? me.nome + " (automático)" : me.nome });
     const donos = [...new Set(ids.map(id => lancamentos.find(x => x.id === id)?.clienteId).filter(Boolean))];
     const ch = chavePagador(e, chaveEsc);
     if (donos.length === 1 && ch) await db.doc("pagadores/" + (await idDaChave(ch))).set({ chave: ch, clienteId: donos[0], atualizadoEm: Date.now(), atualizadoPor: me.nome });
@@ -2987,19 +3011,19 @@ function ConciliacaoCard() {
           <label className={cx("btn btn-primary", lendo && "disabled")}><Icon name="upload" size={16} />{lendo ? "Lendo extrato…" : "Anexar extrato"}<input type="file" hidden disabled={lendo} accept=".ofx,.qfx,.csv,.txt,.xlsx,.xls,.pdf" onChange={anexar} /></label>
         </div>}
       </div>
-      <p className="small muted">Anexe o extrato da conta do escritório (<b>OFX</b> é o mais preciso; também aceita CSV, Excel .xlsx e PDF). A plataforma compara valor, data, nome e CPF/CNPJ do pagador com as cobranças em aberto e <b>sugere</b> quem pagou. Nada é marcado como pago sem alguém conferir e confirmar.</p>
+      <p className="small muted">Anexe o extrato da conta do escritório (<b>OFX</b> é o mais preciso; também aceita CSV, Excel .xlsx e PDF). A plataforma compara valor, data, nome e CPF/CNPJ do pagador com as cobranças em aberto. Quando o valor é exato e o pagador é identificado, a cobrança <b>já é marcada como paga</b> (dá para reverter). Os casos com dúvida ficam em “Para conferir”.</p>
       {aviso && <div className={cx("note", !aviso.ok && "neg")} style={{ marginBottom: 12 }}>{aviso.t}</div>}
+      {autoMsg && <div className={cx("note", !autoMsg.ok && "neg")} style={{ marginBottom: 12 }}>{autoMsg.t}</div>}
       {resultado.length === 0 && <div className="small muted">Nenhuma entrada do extrato aguardando conferência.</div>}
-      {sugeridos.length > 0 && (
+      {salvando === "auto" && <div className="note" style={{ marginBottom: 12 }}>Dando baixa nos pagamentos identificados…</div>}
+      {autoBaixados.length > 0 && (
         <div className="conc-sec">
-          <div className="conc-sec-h"><span className="strong small"><Icon name="sparkles" size={14} /> Pagamentos identificados <span className="pill st-pago">{sugeridos.length}</span></span>
-            {pode && <Button small icon="check" disabled={!!salvando || !selecionados.length} onClick={confirmarSelecionados}>{salvando === "lote" ? "Dando baixa…" : `Confirmar selecionados (${selecionados.length})`}</Button>}</div>
-          <div className="tiny muted" style={{ marginBottom: 6 }}>Confira cada linha; desmarque o que não estiver certo antes de confirmar.</div>
-          {sugeridos.map(it => (
-            <div key={it.e.id} className="conc-item conc-sug-row">
-              <input type="checkbox" checked={!desmarcados.has(it.e.id)} onChange={() => setDesmarcados(s => { const n = new Set(s); n.has(it.e.id) ? n.delete(it.e.id) : n.add(it.e.id); return n; })} aria-label="Selecionar" />
-              <div style={{ flex: 1 }}>{linhaE(it.e)}<div className="small" style={{ marginTop: 4 }}><b>→ Marcar como pago:</b> {descCob(cobMap[it.ids[0]])}</div><div className="tiny muted">{it.motivo}</div></div>
-              <Button small variant="outline" disabled={!!salvando} onClick={() => setMandarConferir(s => new Set(s).add(it.e.id))}>Não é esse</Button>
+          <div className="conc-sec-h"><span className="strong small"><Icon name="check" size={14} /> Baixados automaticamente pelo extrato <span className="pill st-pago">{autoBaixados.length}</span></span></div>
+          <div className="tiny muted" style={{ marginBottom: 6 }}>Valor exato e pagador identificado: já foram marcados como pagos. Se algum estiver errado, use Reverter.</div>
+          {autoBaixados.map(e => (
+            <div key={e.id} className="conc-item conc-sug-row">
+              <div style={{ flex: 1 }}>{linhaE(e)}<div className="small" style={{ marginTop: 4 }}><b>→ Pago:</b> {(e.cobrancaIds || []).map(id => { const c = lancamentos.find(x => x.id === id); return c ? `${clientesMap[c.clienteId]?.nome || "Cliente"} · ${c.tipoCobranca || c.categoria || "Honorário"} ${compDe(c)} · ${brl(c.valor)}` : "cobrança excluída"; }).join("; ")}</div></div>
+              {pode && <Button small variant="outline" disabled={!!salvando} onClick={() => reverterAuto(e)}>{salvando === e.id ? "Revertendo…" : "Reverter"}</Button>}
             </div>
           ))}
         </div>
