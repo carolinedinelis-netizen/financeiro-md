@@ -2159,7 +2159,7 @@ function PixModal({ itens, onClose, go }) {
     </Modal>
   );
   const txid = "MD" + (l0?.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20);
-  const payload = pixPayload({ tipo: config.pixTipo, chave: config.pix, nome: config.recebedor, cidade: config.cidade, valor: total, txid });
+  const payload = itens.length === 1 ? payloadDaCobranca(l0, config) : pixPayload({ tipo: config.pixTipo, chave: config.pix, nome: config.recebedor, cidade: config.cidade, valor: total, txid });
   const venc = itens.map(l => dataBR(l.vencimento)).join(", ");
   const texto = `Olá${cliente ? ", " + cliente.nome.split(" ")[0] : ""}! Segue a cobrança de ${itens.length > 1 ? itens.length + " parcelas" : "“" + l0.descricao + "”"} no valor de ${brl(total)} (vencimento ${venc}).\n\nPIX copia e cola:\n${payload}\n\n${config.razao || "Moutta & Dinelis Advogados Associados"}`;
   async function copiar(t, ok) { try { await navigator.clipboard.writeText(t); setMsg(ok); } catch (e) { setMsg("Não foi possível copiar. Selecione o texto e copie manualmente."); } }
@@ -2171,7 +2171,12 @@ function PixModal({ itens, onClose, go }) {
           <div className="muted small">{cliente?.nome || "Sem cliente"}</div>
           <div className="gc-val">{brl(total)}</div>
           <div className="small">{itens.length > 1 ? `${itens.length} parcelas` : l0.descricao}</div>
-          <div className="tiny muted">Recebedor: {config.recebedor} · chave {config.pix}</div>
+          <div className="pix-chave">
+            <div className="tiny muted">Ou pague pela chave PIX ({PIX_TIPO_LBL[config.pixTipo] || "chave"})</div>
+            <div className="mono strong">{chavePixFormatada(config)}</div>
+            <div className="tiny muted">{config.recebedor}</div>
+            <Button small variant="ghost" icon="copy" onClick={() => copiar(config.pix, "Chave PIX copiada.")}>Copiar chave</Button>
+          </div>
         </div>
       </div>
       <Field label="PIX copia e cola"><textarea readOnly value={payload} className="mono" style={{ fontSize: 13 }} onFocus={e => e.target.select()} /></Field>
@@ -2309,99 +2314,7 @@ function HonorariosAbertosCard({ onPix }) {
             <Button small variant="ghost" onClick={() => onPix([l])}>PIX</Button>
           </div>); })}
       </div>
-    </Card>
-  );
-}
-function ConciliacaoCard() {
-  const { db, sample } = useCap();
-  const { me, lancamentos, clientesMap, contas, acoes } = useData();
-  const { docs: extrato } = useCollection("extrato");
-  const pode = PAPEIS[me.papel]?.pode;
-  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
-  const [contaId, setContaId] = useState("");
-  const [escolha, setEscolha] = useState({});
-  const [verTodos, setVerTodos] = useState(false);
-  useEffect(() => { if (!contaId && contas[0]) setContaId(contas[0].id); }, [contas]);
-  const abertos = lancamentos.filter(l => ["pendente", "vencido"].includes(statusOf(l)));
-  const pend = extrato.filter(e => e.status === "pendente").sort((a, b) => a.data.localeCompare(b.data));
-  const visiveis = verTodos ? pend : pend.filter(e => e.valor > 0);
-  async function anexar(ev) {
-    const f = ev.target.files?.[0]; ev.target.value = ""; if (!f) return;
-    setBusy(true); setMsg("Lendo o extrato…");
-    try {
-      const movs = await lerExtrato(f, sample);
-      if (!movs.length) { setMsg("Não encontrei movimentações nesse arquivo. Se puder, exporte o extrato em OFX, que é o formato mais preciso."); setBusy(false); return; }
-      const chaves = new Set(extrato.map(e => e.fitid ? "F" + e.fitid : `${e.data}|${e.valor}|${norm(e.descricao)}`));
-      let n = 0;
-      for (const m of movs) {
-        const k = m.fitid ? "F" + m.fitid : `${m.data}|${m.valor}|${norm(m.descricao)}`;
-        if (chaves.has(k)) continue; chaves.add(k);
-        await db.collection("extrato").add({ ...m, contaId: contaId || null, arquivo: f.name, status: "pendente", importadoEm: Date.now(), importadoPor: me.nome }); n++;
-      }
-      setMsg(`${movs.length} movimentações lidas, ${n} novas para conferir${movs.length - n ? `, ${movs.length - n} já importadas antes` : ""}.`);
-    } catch (err) {
-      setMsg(err && err.message === "sem-ia" ? "Para ler PDF preciso do assistente de IA, que não está disponível aqui. Use OFX, CSV ou Excel." : "Não consegui ler esse arquivo. Tente OFX (o mais preciso), CSV, Excel ou PDF.");
-    }
-    setBusy(false);
-  }
-  async function confirmar(e, l) {
-    await db.doc("lancamentos/" + l.id).update({ status: "pago", pagoEm: e.data, valorPago: Math.abs(e.valor), contaId: e.contaId || l.contaId || null, conciliadoExtrato: e.id, baixadoPor: me.nome, atualizadoEm: Date.now() });
-    await db.doc("extrato/" + e.id).update({ status: "conciliado", lancamentoId: l.id, conferidoPor: me.nome, conferidoEm: Date.now() });
-  }
-  async function ignorar(e) { await db.doc("extrato/" + e.id).update({ status: "ignorado", conferidoPor: me.nome, conferidoEm: Date.now() }); }
-  async function criar(e) {
-    const tipo = e.valor > 0 ? "receita" : "despesa";
-    const ref = await db.collection("lancamentos").add({ tipo, descricao: e.descricao || (tipo === "receita" ? "Entrada do extrato" : "Saída do extrato"), clienteId: null, categoria: tipo === "receita" ? "Outras receitas" : "Outras despesas", contaId: e.contaId || null, valor: Math.abs(e.valor), vencimento: e.data, forma: "Transferência", processo: "", obs: "Criado a partir do extrato " + (e.arquivo || ""), status: "pago", pagoEm: e.data, valorPago: Math.abs(e.valor), conciliadoExtrato: e.id, criadoEm: Date.now(), criadoPor: me.nome });
-    await db.doc("extrato/" + e.id).update({ status: "conciliado", lancamentoId: ref.id || ref, conferidoPor: me.nome, conferidoEm: Date.now() });
-    acoes.abrir({ id: ref.id || ref, tipo, descricao: e.descricao, valor: Math.abs(e.valor), vencimento: e.data, status: "pago", pagoEm: e.data });
-  }
-  return (
-    <Card>
-      <div className="conc-head">
-        <div className="section-title" style={{ margin: 0 }}>Conciliar extrato bancário</div>
-        {pode && <div className="btn-row">
-          {contas.length > 1 && <select className="fselect" value={contaId} onChange={e => setContaId(e.target.value)} aria-label="Conta do extrato">{contas.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select>}
-          <label className={cx("btn btn-primary", busy && "disabled")}><Icon name="upload" size={16} />{busy ? "Lendo…" : "Anexar extrato"}<input type="file" hidden disabled={busy} accept=".ofx,.qfx,.csv,.txt,.xlsx,.xls,.pdf" onChange={anexar} /></label>
-        </div>}
-      </div>
-      <p className="small muted">Anexe o extrato da conta do escritório (<b>OFX</b> é o mais preciso; também aceita CSV, Excel .xlsx e PDF). A plataforma compara valor, data, nome e CPF/CNPJ do pagador com as cobranças em aberto e <b>sugere</b> quem pagou. Nada é marcado como pago sem alguém conferir e confirmar.</p>
-      {msg && <div className="note" style={{ marginBottom: 12 }}>{msg}</div>}
-      {pend.length === 0 ? <div className="small muted">Nenhuma entrada do extrato aguardando conferência.</div> : (
-        <>
-          <div className="conc-bar small"><span><b>{pend.filter(e => e.valor > 0).length}</b> entradas e {pend.filter(e => e.valor < 0).length} saídas aguardando conferência</span>
-            <label className="check"><input type="checkbox" checked={verTodos} onChange={e => setVerTodos(e.target.checked)} />Mostrar saídas também</label></div>
-          <div className="conc-list">
-            {visiveis.map(e => {
-              const sug = sugerir(e, abertos, clientesMap);
-              const sel = escolha[e.id] ?? (sug[0]?.l.id || "");
-              const alvo = abertos.find(l => l.id === sel);
-              return (
-                <div key={e.id} className="conc-row">
-                  <div className="conc-mov">
-                    <span className={cx("tabnum strong", e.valor > 0 ? "pos" : "neg")}>{e.valor > 0 ? "+" : "−"}{brl(Math.abs(e.valor))}</span>
-                    <span className="tiny muted">{dataBR(e.data)}</span>
-                    <span className="small">{e.descricao || "Sem descrição"}</span>
-                  </div>
-                  <div className="conc-sug">
-                    {sug.length > 0 ? <div className="tiny gold-t" style={{ fontWeight: 600 }}>Sugestão: {sug[0].motivos.join(", ") || "valor e data"}</div> : <div className="tiny muted">Sem sugestão automática. Escolha manualmente ou crie um lançamento.</div>}
-                    <select className="fselect" value={sel} onChange={ev => setEscolha({ ...escolha, [e.id]: ev.target.value })} aria-label="Cobrança correspondente">
-                      <option value="">Escolher cobrança em aberto…</option>
-                      {sug.map(x => <option key={x.l.id} value={x.l.id}>★ {clientesMap[x.l.clienteId]?.nome || x.l.descricao} · {brl(x.l.valor)} · {dataBR(x.l.vencimento)}</option>)}
-                      {abertos.filter(l => l.tipo === (e.valor > 0 ? "receita" : "despesa") && !sug.some(x => x.l.id === l.id)).sort((a, b) => a.vencimento.localeCompare(b.vencimento)).map(l => <option key={l.id} value={l.id}>{clientesMap[l.clienteId]?.nome ? clientesMap[l.clienteId].nome + " · " : ""}{l.descricao} · {brl(l.valor)} · {dataBR(l.vencimento)}</option>)}
-                    </select>
-                    {pode && <div className="btn-row">
-                      <Button small icon="check" disabled={!alvo} onClick={() => confirmar(e, alvo)}>Confirmar pagamento</Button>
-                      <Button small variant="outline" onClick={() => criar(e)}>Criar lançamento</Button>
-                      <Button small variant="outline" onClick={() => ignorar(e)}>Ignorar</Button>
-                    </div>}
-                    {alvo && Math.abs(e.valor) !== alvo.valor && <div className="tiny neg">Valor diferente da cobrança ({brl(alvo.valor)}). A baixa registra o valor do extrato.</div>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
+      {(n => n > 0 && <div className="note neg" style={{ margin: "0 16px 14px" }}><Icon name="alert" size={14} /> {n} cobrança(s) vencida(s) sem pagamento confirmado.</div>)(lancamentos.filter(l => l.tipo === "receita" && statusOf(l) === "vencido").length)}
     </Card>
   );
 }
@@ -2447,52 +2360,6 @@ function logoPng() {
     const img = new Image(); img.onload = () => { const c = document.createElement("canvas"); c.width = c.height = 280; c.getContext("2d").drawImage(img, 0, 0, 280, 280); try { ok(c.toDataURL("image/png")); } catch (e) { ok(null); } }; img.onerror = () => ok(null); img.src = LOGO;
   }));
 }
-/* Desenha uma página de cobrança no PDF */
-async function paginaCobranca(doc, l, cliente, cfg) {
-  const W = 210, M = 18;
-  const logo = await logoPng();
-  doc.setFillColor(10, 10, 11); doc.rect(0, 0, W, 38, "F");
-  if (logo) doc.addImage(logo, "PNG", M, 6, 26, 26);
-  doc.setTextColor(227, 200, 135); doc.setFont("times", "bold"); doc.setFontSize(18);
-  doc.text(cfg.razao || "Moutta & Dinelis Advogados Associados", M + 32, 17);
-  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(200, 190, 165);
-  doc.text([cfg.cnpj ? "CNPJ " + cfg.cnpj : "", [cfg.telefone, cfg.email].filter(Boolean).join(" · ")].filter(Boolean), M + 32, 24);
-  doc.setTextColor(17, 17, 17); doc.setFont("times", "bold"); doc.setFontSize(20);
-  doc.text("Cobrança · " + (l.tipoCobranca || "Honorário"), M, 54);
-  doc.setDrawColor(184, 145, 63); doc.setLineWidth(0.6); doc.line(M, 58, W - M, 58);
-  const linhas = [
-    ["Cliente", cliente?.nome || "—"], ["CPF/CNPJ", cliente?.documento || "—"], ["Referente a", l.descricao || "—"],
-    ["Competência", compLabel(compDe(l))], ["Vencimento", dataBR(l.vencimento)], ["Situação", SIT_LBL[situacaoCob(l)]],
-  ];
-  doc.setFontSize(11); let y = 68;
-  linhas.forEach(([k, v]) => { doc.setFont("helvetica", "bold"); doc.setTextColor(110, 100, 90); doc.text(k, M, y); doc.setFont("helvetica", "normal"); doc.setTextColor(17, 17, 17); doc.text(doc.splitTextToSize(String(v), 120), M + 34, y); y += 8; });
-  doc.setFont("times", "bold"); doc.setFontSize(26); doc.setTextColor(17, 17, 17); doc.text(brl(l.valor), M, y + 8);
-  y += 20;
-  if (pixConfigurado(cfg) && l.status !== "pago") {
-    const payload = pixPayload({ tipo: cfg.pixTipo, chave: cfg.pix, nome: cfg.recebedor, cidade: cfg.cidade, valor: l.valor, txid: "MD" + String(l.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20) });
-    await loadLib("qr");
-    const q = window.qrcode(0, "M"); q.addData(payload); q.make();
-    const n = q.getModuleCount(), size = 58, cell = size / n;
-    doc.setFillColor(17, 17, 17);
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) doc.rect(M + c * cell, y + r * cell, cell + 0.05, cell + 0.05, "F");
-    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.text("Pague com PIX", M + size + 8, y + 6);
-    doc.setFont("helvetica", "normal"); doc.setFontSize(9.5);
-    doc.text(doc.splitTextToSize(`Abra o app do seu banco, escolha PIX > ler QR Code, ou use o copia e cola abaixo. Recebedor: ${cfg.recebedor} · chave ${cfg.pix}`, W - M * 2 - size - 8), M + size + 8, y + 13);
-    doc.setFont("courier", "normal"); doc.setFontSize(7.5);
-    doc.text(doc.splitTextToSize(payload, W - M * 2 - size - 8), M + size + 8, y + 32);
-    y += size + 10;
-  } else if (l.status === "pago") {
-    doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(45, 122, 82); doc.text(`Pago em ${dataBR(l.pagoEm)}. Obrigado!`, M, y); y += 10;
-  }
-  doc.setTextColor(110, 100, 90); doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
-  doc.text(doc.splitTextToSize([cfg.endereco, cfg.banco ? "Dados bancários: " + cfg.banco : ""].filter(Boolean).join(" · ") || " ", W - M * 2), M, 285);
-}
-async function pdfCobrancas(downloads, itens, clientesMap, cfg, filename) {
-  await loadLib("jspdf");
-  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
-  for (let i = 0; i < itens.length; i++) { if (i) doc.addPage(); await paginaCobranca(doc, itens[i], clientesMap[itens[i].clienteId], cfg); }
-  await salvarArquivo(downloads, filename, doc.output("blob"));
-}
 async function pdfRelatorio(downloads, titulo, secoes, filename, cfg) {
   await loadLib("jspdf");
   const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
@@ -2518,33 +2385,246 @@ async function pdfRelatorio(downloads, titulo, secoes, filename, cfg) {
   await salvarArquivo(downloads, filename, doc.output("blob"));
 }
 
+/* ============================================================
+   FINANCEIRO NO MODELO DO WAY APP (regras copiadas do código-fonte)
+============================================================ */
+LIBS.jszip = ["https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"];
+const MESES_CAP = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const SIT_REL_LBL = { pago: "Em dia / pagos", atrasada: "Atrasados", pendente: "Pendentes" };
+const TITULO_TIPO_PDF = { "Honorário": "Cobrança de honorários advocatícios" };
+function mesReferencia(offset = 0) { const h = new Date(); const d = new Date(h.getFullYear(), h.getMonth() + offset, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; }
+// Competência = mês do serviço; o vencimento cai no MÊS SEGUINTE, no dia do cliente (padrão 10, no máximo 28).
+function mesSeguinte(comp) { const [a, m] = comp.split("-").map(Number); return m === 12 ? `${a + 1}-01` : `${a}-${pad(m + 1)}`; }
+function vencimentoNoMes(mesVenc, dia) { return `${mesVenc}-${pad(Math.min(Number(dia) || 10, 28))}`; }
+function vencimentoDaCompetencia(comp, dia) { return vencimentoNoMes(mesSeguinte(comp), dia); }
+function compLegivel(c) { if (!c) return "—"; const [a, m] = c.split("-").map(Number); return `${MESES_CAP[m - 1] || m}/${a}`; }
+function nomeArquivoCobranca(l, cliente) {
+  const nome = semAcento(cliente?.nome || "Cliente").replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/[^\x20-\x7e]/g, "").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 120);
+  return `${nome || "Cliente"} - ${compDe(l)}.pdf`;
+}
+function ehCobranca(l) { return l.tipo === "receita" && !!(l.tipoCobranca || l.competencia); }
+function chavePixFormatada(cfg) {
+  const d = digitos(cfg.pix);
+  if (cfg.pixTipo === "cnpj" && d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
+  if (cfg.pixTipo === "cpf" && d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
+  return cfg.pix;
+}
+const PIX_TIPO_LBL = { cpf: "CPF", cnpj: "CNPJ", email: "e-mail", telefone: "telefone", aleatoria: "chave aleatória" };
+function payloadDaCobranca(l, cfg) {
+  return pixPayload({ tipo: cfg.pixTipo, chave: cfg.pix, nome: cfg.recebedor, cidade: cfg.cidade, valor: l.valor, txid: "MD" + compDe(l).replace("-", "") + String(l.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 14) });
+}
+
+/* PDF de uma cobrança: cabeçalho com a logo, campos do cliente, QR Code e chave PIX ao lado, copia e cola embaixo */
+async function paginaCobranca(doc, l, cliente, cfg) {
+  const W = 210, M = 18; const logo = await logoPng();
+  const escuro = [17, 17, 17], cinza = [107, 102, 92], ouro = [154, 118, 49];
+  let y = 22;
+  if (logo) doc.addImage(logo, "PNG", M, y - 9, 16, 16);
+  doc.setFont("times", "bold"); doc.setFontSize(18); doc.setTextColor(...ouro); doc.text(cfg.razao || "Moutta & Dinelis Advogados Associados", M + 21, y);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(10.5); doc.setTextColor(...cinza);
+  doc.text(TITULO_TIPO_PDF[l.tipoCobranca || "Honorário"] || `Cobrança · ${l.tipoCobranca}`, M + 21, y + 6.5);
+  y += 16; doc.setDrawColor(...ouro); doc.setLineWidth(0.45); doc.line(M, y, W - M, y); y += 13;
+  const campo = (rot, val) => { doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(...cinza); doc.text(rot, M, y); doc.setFont("helvetica", "bold"); doc.setFontSize(12.5); doc.setTextColor(...escuro); doc.text(doc.splitTextToSize(String(val), 98)[0], M, y + 6); y += 15.5; };
+  const yQr = y - 4;
+  campo("Cliente", cliente?.nome || "—");
+  if (cliente?.documento) campo("CPF/CNPJ", cliente.documento);
+  campo("Referente a", compLegivel(compDe(l)) + (l.avulso && l.descricao && !/^Honorário mensal/.test(l.descricao) ? " · " + l.descricao : ""));
+  campo("Vencimento", dataBR(l.vencimento));
+  campo("Valor", brl(l.valor));
+  const temPix = pixConfigurado(cfg);
+  if (temPix) {
+    const payload = payloadDaCobranca(l, cfg);
+    await loadLib("qr");
+    const q = window.qrcode(0, "M"); q.addData(payload); q.make();
+    const n = q.getModuleCount(), size = 62, cell = size / n, x0 = W - M - size;
+    doc.setFillColor(...escuro);
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) doc.rect(x0 + c * cell, yQr + r * cell, cell + 0.05, cell + 0.05, "F");
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(...cinza);
+    doc.text("Pague com PIX — aponte a câmera do banco", x0 + size / 2, yQr + size + 5, { align: "center" });
+    doc.text(`Ou pague pela chave PIX (${PIX_TIPO_LBL[cfg.pixTipo] || "chave"}):`, x0, yQr + size + 13);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(11); doc.setTextColor(...escuro); doc.text(chavePixFormatada(cfg), x0, yQr + size + 19);
+    y = Math.max(y, yQr + size + 24);
+    doc.setDrawColor(220, 216, 208); doc.setLineWidth(0.2); doc.line(M, y, W - M, y); y += 8;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...cinza); doc.text("PIX Copia e Cola", M, y); y += 5.5;
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(...escuro);
+    const ls = doc.splitTextToSize(payload, W - 2 * M); doc.text(ls, M, y); y += ls.length * 4 + 8;
+  } else { y += 4; }
+  if (l.status === "pago") { doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(45, 122, 82); doc.text(`Pago em ${dataBR(l.pagoEm)}.`, M, y); y += 9; }
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(...cinza);
+  doc.text("Em caso de dúvidas sobre esta cobrança, entre em contato com o escritório.", M, y);
+  const rod = [cfg.endereco, cfg.telefone, cfg.email].filter(Boolean).join(" · ");
+  if (rod) { doc.setFontSize(8); doc.text(doc.splitTextToSize(rod, W - 2 * M), M, 287); }
+}
+async function bytesCobrancaPdf(l, cliente, cfg) {
+  await loadLib("jspdf");
+  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+  await paginaCobranca(doc, l, cliente, cfg);
+  return doc.output("blob");
+}
+async function pdfCobrancas(downloads, itens, clientesMap, cfg, filename) {
+  if (itens.length === 1) return salvarArquivo(downloads, filename || nomeArquivoCobranca(itens[0], clientesMap[itens[0].clienteId]), await bytesCobrancaPdf(itens[0], clientesMap[itens[0].clienteId], cfg));
+  await loadLib("jspdf");
+  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+  for (let i = 0; i < itens.length; i++) { if (i) doc.addPage(); await paginaCobranca(doc, itens[i], clientesMap[itens[i].clienteId], cfg); }
+  await salvarArquivo(downloads, filename, doc.output("blob"));
+}
+/* Baixar todos em PDF: um .zip com um PDF por cliente ("Nome do Cliente - AAAA-MM.pdf") */
+async function zipCobrancas(downloads, itens, clientesMap, cfg, comp) {
+  await loadLib("jszip");
+  const zip = new window.JSZip(); const usados = new Set();
+  for (const l of itens) {
+    let nome = nomeArquivoCobranca(l, clientesMap[l.clienteId]);
+    if (usados.has(nome)) nome = nome.replace(/\.pdf$/, `-${String(l.id).slice(0, 8)}.pdf`);
+    usados.add(nome);
+    zip.file(nome, await bytesCobrancaPdf(l, clientesMap[l.clienteId], cfg));
+  }
+  await salvarArquivo(downloads, `cobrancas-${comp}.zip`, await zip.generateAsync({ type: "blob" }));
+}
+
+/* Relatório de cobranças por situação (Excel ou PDF deitado), igual ao do Way App */
+function linhasRelatorio(lancamentos, clientesMap, comp) {
+  const hoje = hojeISO();
+  return lancamentos.filter(l => ehCobranca(l) && l.status !== "cancelado" && (!comp || compDe(l) === comp)).map(l => {
+    const sit = situacaoCob(l); const cli = clientesMap[l.clienteId];
+    return { situacao: sit, nome: cli?.nome || l.descricao || "Cliente", documento: cli?.documento || "", tipo: l.tipoCobranca || "Honorário", competencia: compDe(l), vencimento: dataBR(l.vencimento), vencISO: l.vencimento, valor: l.valor, dias_atraso: sit === "atrasada" ? -diffDias(l.vencimento) : null, pago_em: l.status === "pago" && l.pagoEm ? dataBR(l.pagoEm) : "" };
+  }).filter(r => ["pago", "atrasada", "pendente"].includes(r.situacao)).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR") || a.vencISO.localeCompare(b.vencISO));
+}
+async function xlsxRelatorioSituacao(downloads, linhas, situacao, filename) {
+  const aba = (nome, ls, comSit) => {
+    const cab = ["Cliente / Razão social", "CPF/CNPJ", "Tipo", "Competência", "Vencimento", "Valor (R$)", ...(comSit ? ["Situação"] : []), "Dias em atraso", "Pago em"];
+    const rows = ls.map(l => [l.nome, l.documento, l.tipo, l.competencia, l.vencimento, l.valor / 100, ...(comSit ? [SIT_REL_LBL[l.situacao]] : []), l.dias_atraso ?? "", l.pago_em]);
+    const tot = ls.reduce((s, l) => s + l.valor, 0) / 100;
+    const linhaTot = cab.map((_, i) => i === 0 ? `Total (${ls.length} cobrança(s))` : i === 5 ? tot : "");
+    return { nome, linhas: [cab, ...rows, [], linhaTot] };
+  };
+  const ordem = { atrasada: 0, pendente: 1, pago: 2 };
+  const abas = situacao === "todas"
+    ? [aba("Todas", [...linhas].sort((a, b) => ordem[a.situacao] - ordem[b.situacao]), true), ...["atrasada", "pendente", "pago"].map(s => aba(SIT_REL_LBL[s].replace("/", "-"), linhas.filter(l => l.situacao === s), false))]
+    : [aba(SIT_REL_LBL[situacao].replace("/", "-"), linhas.filter(l => l.situacao === situacao), false)];
+  await exportarXLSX(downloads, filename, abas);
+}
+async function pdfRelatorioSituacao(downloads, linhas, situacao, comp, cfg, filename) {
+  await loadLib("jspdf");
+  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4", orientation: "landscape" });
+  const W = 297, H = 210, M = 12.7; const logo = await logoPng();
+  const COR = { atrasada: [179, 38, 30], pendente: [183, 121, 31], pago: [45, 122, 82] };
+  const COLS = [["nome", "Cliente / Razão social", 70], ["documento", "CPF/CNPJ", 37], ["tipo", "Tipo", 40], ["competencia", "Competência", 23], ["vencimento", "Vencimento", 25], ["valor", "Valor", 28, 1], ["dias_atraso", "Dias atraso", 20, 1], ["pago_em", "Pago em", 28.6]];
+  const titulo = situacao === "todas" ? "Relatório de cobranças por situação" : `Relatório de cobranças: ${SIT_REL_LBL[situacao]}`;
+  const sub = `${comp ? `Competência ${compLegivel(comp)}` : "Todas as competências"} · gerado em ${dataBR(hojeISO())}`;
+  let y;
+  const nova = () => {
+    doc.addPage(); y = M + 2;
+    if (logo) doc.addImage(logo, "PNG", M, y - 1, 11, 11);
+    doc.setFont("times", "bold"); doc.setFontSize(15); doc.setTextColor(154, 118, 49); doc.text(cfg.razao || "Moutta & Dinelis Advogados Associados", M + 15, y + 4);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(17, 17, 17); doc.text(titulo, M + 15, y + 9.5);
+    doc.setFontSize(8.5); doc.setTextColor(107, 102, 92); doc.text(sub, W - M, y + 4, { align: "right" });
+    y += 15; doc.setDrawColor(154, 118, 49); doc.setLineWidth(0.45); doc.line(M, y, W - M, y); y += 6;
+  };
+  const cabT = () => {
+    doc.setFillColor(17, 17, 17); doc.rect(M, y, W - 2 * M, 6.3, "F"); doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(227, 200, 135);
+    let x = M; COLS.forEach(([, t, w, dir]) => { doc.text(t, dir ? x + w - 2 : x + 2, y + 4.3, dir ? { align: "right" } : undefined); x += w; }); y += 6.3;
+  };
+  const resumo = sits => {
+    const gap = 4, w = (W - 2 * M - gap * (sits.length - 1)) / sits.length, h = 18;
+    sits.forEach((s, i) => {
+      const x = M + i * (w + gap), g = linhas.filter(l => l.situacao === s);
+      doc.setFillColor(248, 245, 238); doc.rect(x, y, w, h, "F"); doc.setFillColor(...COR[s]); doc.rect(x, y, 1.4, h, "F");
+      doc.setFont("helvetica", "bold"); doc.setFontSize(8.5); doc.setTextColor(...COR[s]); doc.text(SIT_REL_LBL[s], x + 5, y + 5.5);
+      doc.setFontSize(12.5); doc.setTextColor(17, 17, 17); doc.text(brl(g.reduce((a, l) => a + l.valor, 0)), x + 5, y + 11.8);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7.8); doc.setTextColor(107, 102, 92); doc.text(`${g.length} cobrança(s)`, x + 5, y + 16);
+    });
+    y += h + 8;
+  };
+  const tabela = (grupo, tit, cor) => {
+    if (tit) { if (y > H - 30) nova(); doc.setFont("helvetica", "bold"); doc.setFontSize(11); doc.setTextColor(...cor); doc.text(tit, M, y + 1); y += 4.5; }
+    if (!grupo.length) { doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(107, 102, 92); doc.text("Nenhuma cobrança nesta situação.", M, y + 3); y += 10; return; }
+    if (y > H - 26) nova(); cabT();
+    grupo.forEach((l, i) => {
+      if (y + 5.6 > H - M - 6) { nova(); cabT(); }
+      if (i % 2) { doc.setFillColor(249, 247, 243); doc.rect(M, y, W - 2 * M, 5.6, "F"); }
+      let x = M;
+      COLS.forEach(([k, , w, dir]) => {
+        let v = l[k]; if (k === "valor") v = brl(v); if (k === "dias_atraso") v = v != null ? String(v) : "";
+        doc.setFont("helvetica", k === "nome" ? "bold" : "normal"); doc.setFontSize(8); doc.setTextColor(...(k === "dias_atraso" && l.dias_atraso ? COR.atrasada : [17, 17, 17]));
+        let t = String(v ?? ""); while (t && doc.getTextWidth(t) > w - 4) t = t.slice(0, -2) + "…";
+        doc.text(t, dir ? x + w - 2 : x + 2, y + 4, dir ? { align: "right" } : undefined); x += w;
+      });
+      y += 5.6;
+    });
+    doc.setDrawColor(220, 216, 208); doc.line(M, y, W - M, y);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(17, 17, 17);
+    doc.text(`Total: ${brl(grupo.reduce((a, l) => a + l.valor, 0))}  (${grupo.length} cobrança(s))`, W - M - 2, y + 5, { align: "right" }); y += 12;
+  };
+  nova(); doc.deletePage(1);
+  if (situacao === "todas") { const o = ["atrasada", "pendente", "pago"]; resumo(o); o.forEach(s => tabela(linhas.filter(l => l.situacao === s), SIT_REL_LBL[s], COR[s])); }
+  else { resumo([situacao]); tabela(linhas.filter(l => l.situacao === situacao)); }
+  const np = doc.getNumberOfPages();
+  for (let i = 1; i <= np; i++) { doc.setPage(i); doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(107, 102, 92); doc.text("Relatório interno do Financeiro", M, H - 6); doc.text(`Página ${i} de ${np}`, W - M, H - 6, { align: "right" }); }
+  await salvarArquivo(downloads, filename, doc.output("blob"));
+}
+function RelatorioSituacaoCard({ comp }) {
+  const { downloads } = useCap();
+  const { lancamentos, clientesMap, config } = useData();
+  const [periodo, setPeriodo] = useState("competencia"); const [fmt, setFmt] = useState("xlsx");
+  const [gerando, setGerando] = useState(null); const [msg, setMsg] = useState("");
+  async function gerar(situacao) {
+    setGerando(situacao); setMsg("");
+    const c = periodo === "competencia" ? comp : null;
+    const linhas = linhasRelatorio(lancamentos, clientesMap, c);
+    const suf = { todas: "todas", pago: "em-dia", atrasada: "atrasados", pendente: "pendentes" }[situacao];
+    const base = `relatorio-cobrancas-${suf}-${c || "todas-competencias"}-${hojeISO()}`;
+    try { if (fmt === "pdf") await pdfRelatorioSituacao(downloads, linhas, situacao, c, config || {}, base + ".pdf"); else await xlsxRelatorioSituacao(downloads, linhas, situacao, base + ".xlsx"); }
+    catch (e) { setMsg("Não consegui gerar o relatório."); }
+    setGerando(null);
+  }
+  return (
+    <Card>
+      <div className="section-title">Relatório de clientes por situação</div>
+      <div className="small muted" style={{ marginBottom: 12 }}>Gera, em Excel ou PDF, a lista de clientes de cada situação de cobrança. “Todas juntas” traz tudo: no Excel, uma aba geral (coluna Situação) e uma aba para cada situação; no PDF, uma seção para cada situação. Cobranças canceladas não entram.</div>
+      <div className="btn-row">
+        <select className="fselect" value={periodo} onChange={e => setPeriodo(e.target.value)} aria-label="Período"><option value="competencia">Competência {comp}</option><option value="todas">Todas as competências</option></select>
+        <select className="fselect" value={fmt} onChange={e => setFmt(e.target.value)} aria-label="Formato"><option value="xlsx">Excel</option><option value="pdf">PDF</option></select>
+        {["pago", "atrasada", "pendente"].map(s => <Button key={s} small variant="outline" icon={fmt === "pdf" ? "file" : "download"} disabled={!!gerando} onClick={() => gerar(s)}>{gerando === s ? "Gerando…" : SIT_REL_LBL[s]}</Button>)}
+        <Button small icon="download" disabled={!!gerando} onClick={() => gerar("todas")}>{gerando === "todas" ? "Gerando…" : "Todas juntas"}</Button>
+      </div>
+      {msg && <div className="note neg" style={{ marginTop: 10 }}>{msg}</div>}
+    </Card>
+  );
+}
+
+/* Honorário mensal por cliente */
 function HonorarioMensalCard() {
   const { db, downloads } = useCap();
   const { me, clientes } = useData();
   const pode = PAPEIS[me.papel]?.pode;
-  const [ed, setEd] = useState({}); const [busca, setBusca] = useState(""); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
+  const [ed, setEd] = useState({}); const [busca, setBusca] = useState(""); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const [salvando, setSalvando] = useState(null); const [conf, setConf] = useState(false);
   const lista = clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).filter(c => !busca || norm(c.nome).includes(norm(busca)));
   const val = c => ed[c.id] || { v: c.honorarioMensal ? centsToInput(c.honorarioMensal) : "", d: String(c.diaVencimento || 10) };
-  const sujo = c => { const e = ed[c.id]; return e && (parseMoney(e.v) !== (c.honorarioMensal || 0) || (parseInt(e.d) || 10) !== (c.diaVencimento || 10)); };
-  async function salvarUm(c) { const e = val(c); const dia = Math.max(1, Math.min(31, parseInt(e.d) || 10)); await db.doc("clientes/" + c.id).update({ honorarioMensal: parseMoney(e.v), diaVencimento: dia }); setEd(s => { const n = { ...s }; delete n[c.id]; return n; }); }
-  async function salvarTodos() { setBusy(true); const sujos = clientes.filter(sujo); for (const c of sujos) await salvarUm(c); setBusy(false); setMsg(`${sujos.length} ${sujos.length === 1 ? "cliente atualizado" : "clientes atualizados"}.`); }
+  const sujo = c => { const e = ed[c.id]; return !!e && e.v !== "" && (parseMoney(e.v) !== (c.honorarioMensal || 0) || (parseInt(e.d) || 10) !== (c.diaVencimento || 10) || !c.honorarioAtivo && !c.honorarioMensal); };
+  const gravar = async c => { const e = val(c); await db.doc("clientes/" + c.id).update({ honorarioMensal: parseMoney(e.v), diaVencimento: Math.max(1, Math.min(28, parseInt(e.d) || 10)), honorarioAtivo: true, honorarioAtualizadoEm: Date.now(), honorarioAtualizadoPor: me.nome }); };
+  async function salvarUm(c) { setSalvando(c.id); await gravar(c); setEd(s => { const n = { ...s }; delete n[c.id]; return n; }); setSalvando(null); }
+  const sujos = clientes.filter(sujo);
+  async function salvarTodos() { setBusy(true); setConf(false); try { for (const c of sujos) await gravar(c); setEd({}); setMsg(`Honorário de ${sujos.length} cliente(s) atualizado.`); } catch (e) { setMsg("Não consegui atualizar os honorários."); } setBusy(false); }
   async function excel() {
-    try { await exportarXLSX(downloads, `honorarios-mensais-${hojeISO()}.xlsx`, [{ nome: "Honorários", linhas: [["Cliente", "CPF/CNPJ", "Honorário mensal (R$)", "Dia de vencimento"], ...clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).map(c => [c.nome, c.documento || "", (c.honorarioMensal || 0) / 100, c.diaVencimento || ""])] }]); }
-    catch (e) { setMsg("Não foi possível gerar o Excel agora."); }
+    try {
+      const ord = clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const tot = ord.filter(c => c.honorarioMensal > 0 && c.honorarioAtivo !== false).reduce((s, c) => s + c.honorarioMensal, 0);
+      await exportarXLSX(downloads, `relatorio-financeiro-${hojeISO()}.xlsx`, [{ nome: "Financeiro", linhas: [["Nome / Razão social", "CPF/CNPJ", "Valor do honorário (R$)", "Dia de vencimento", "Situação"], ...ord.map(c => [c.nome, c.documento || "", c.honorarioMensal ? c.honorarioMensal / 100 : "", c.honorarioMensal ? `Dia ${c.diaVencimento || 10}` : "", !c.honorarioMensal ? "Não configurado" : c.honorarioAtivo === false ? "Inativo" : "Ativo"]), [], ["Total (honorários ativos)", "", tot / 100, "", ""]] }]);
+    } catch (e) { setMsg("Não consegui gerar o relatório."); }
   }
   const total = clientes.reduce((s, c) => s + (c.honorarioMensal || 0), 0);
-  const nSujos = clientes.filter(sujo).length;
   return (
     <Card style={{ padding: 0 }}>
       <div className="card-head wrap-head">
         <div><div className="section-title" style={{ margin: 0 }}>Honorário mensal por cliente</div><div className="tiny muted">{clientes.filter(c => c.honorarioMensal > 0).length} clientes com honorário · {brl(total)} por mês</div></div>
         <div className="btn-row">
-          {pode && <Button small icon="check" disabled={!nSujos || busy} onClick={salvarTodos}>{busy ? "Gravando…" : `Atualizar todos${nSujos ? " (" + nSujos + ")" : ""}`}</Button>}
+          {pode && (!conf ? <Button small icon="check" disabled={!sujos.length || busy} onClick={() => setConf(true)}>{busy ? "Atualizando…" : `Atualizar todos${sujos.length ? " (" + sujos.length + ")" : ""}`}</Button>
+            : <span className="btn-row"><span className="small">Atualizar o honorário de {sujos.length} cliente(s)?</span><Button small onClick={salvarTodos}>Sim</Button><Button small variant="outline" onClick={() => setConf(false)}>Não</Button></span>)}
           <Button small variant="outline" icon="download" onClick={excel}>Exportar Excel</Button>
         </div>
       </div>
       <div style={{ padding: "12px 20px 0" }}>
-        <div className="small muted" style={{ marginBottom: 10 }}>Altere os valores e dias que quiser na lista e clique em “Atualizar todos” para gravar tudo de uma vez.</div>
+        <div className="small muted" style={{ marginBottom: 10 }}>Altere os valores e dias que quiser na lista e clique em “Atualizar todos” para gravar tudo de uma vez. O dia de vencimento vai de 1 a 28, para existir em qualquer mês.</div>
         <div className="search-box" style={{ maxWidth: "none" }}><Icon name="search" size={16} /><input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar cliente…" aria-label="Buscar cliente" /></div>
         {msg && <div className="note" style={{ marginTop: 10 }}>{msg}</div>}
       </div>
@@ -2554,174 +2634,153 @@ function HonorarioMensalCard() {
           <div key={c.id} className={cx("hm-row", sujo(c) && "dirty")}>
             <div className="hm-nome strong">{c.nome}</div>
             <label className="hm-f"><span className="tiny muted">R$</span><input inputMode="decimal" disabled={!pode} value={e.v} placeholder="0,00" onChange={ev => setEd(s => ({ ...s, [c.id]: { ...e, v: ev.target.value.replace(/[^\d,.]/g, "") } }))} aria-label={"Honorário de " + c.nome} /></label>
-            <label className="hm-f dia"><span className="tiny muted">vence dia</span><input inputMode="numeric" disabled={!pode} value={e.d} onChange={ev => setEd(s => ({ ...s, [c.id]: { ...e, d: ev.target.value.replace(/\D/g, "").slice(0, 2) } }))} aria-label={"Dia de vencimento de " + c.nome} /></label>
-            {pode && <Button small variant="outline" disabled={!sujo(c)} onClick={() => salvarUm(c)}>{c.honorarioMensal ? "Atualizar" : "Definir"}</Button>}
+            <label className="hm-f dia"><span className="tiny muted">vence dia</span><input type="number" min="1" max="28" disabled={!pode} value={e.d} onChange={ev => setEd(s => ({ ...s, [c.id]: { ...e, d: ev.target.value.replace(/\D/g, "").slice(0, 2) } }))} aria-label={"Dia de vencimento de " + c.nome} /></label>
+            {pode && <Button small variant="outline" disabled={salvando === c.id || !(e.v !== "" && (sujo(c) || !c.honorarioMensal))} onClick={() => salvarUm(c)}>{salvando === c.id ? "Salvando…" : c.honorarioMensal ? "Atualizar" : "Definir"}</Button>}
           </div>); })}
       </div>
     </Card>
   );
 }
-function BoletoAvulsoCard({ compPadrao }) {
+
+/* Emitir boleto avulso */
+function BoletoAvulsoCard({ comp, setComp }) {
   const { db } = useCap();
-  const { me, clientes, contas, acoes } = useData();
-  const [f, setF] = useState({ clienteId: "", tipo: "Serviço avulso", valor: "", competencia: compPadrao, vencimento: addDias(hojeISO(), 7), descricao: "" });
-  const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
+  const { me, clientes, clientesMap, contas, lancamentos, config } = useData();
+  const diaDo = id => clientesMap[id]?.diaVencimento || 10;
+  const [f, setF] = useState({ clienteId: "", tipo: "Serviço avulso", valor: "", competencia: mesReferencia(-1), vencimento: vencimentoDaCompetencia(mesReferencia(-1), 10), descricao: "" });
+  const [msg, setMsg] = useState(null); const [busy, setBusy] = useState(false);
   if (!PAPEIS[me.papel]?.pode) return null;
   async function emitir(e) {
     e.preventDefault();
     const valor = parseMoney(f.valor);
-    if (!f.clienteId) return setMsg("Selecione o cliente.");
-    if (valor <= 0) return setMsg("Informe o valor.");
-    setBusy(true);
-    const cli = clientes.find(c => c.id === f.clienteId);
-    const r = await db.collection("lancamentos").add({
-      tipo: "receita", descricao: f.descricao.trim() || `${f.tipo} — ${compLabel(f.competencia)}`, clienteId: f.clienteId, categoria: f.tipo.startsWith("Honorário") ? (f.tipo === "Honorário de êxito" ? "Honorários de êxito" : "Honorários contratuais") : f.tipo === "Consultoria" ? "Consultoria jurídica" : f.tipo === "Reembolso de custas" ? "Reembolso de custas" : "Outras receitas",
-      contaId: contas[0]?.id || null, valor, vencimento: f.vencimento, forma: "PIX", processo: "", obs: "", status: "pendente", pagoEm: null, valorPago: null,
-      tipoCobranca: f.tipo, competencia: f.competencia, avulso: true, criadoEm: Date.now(), criadoPor: me.nome,
-    });
-    setBusy(false); setMsg(`Cobrança de ${brl(valor)} emitida para ${cli?.nome}. Ela aparece em “Cobranças da competência”, com PIX e PDF.`);
-    setF({ ...f, valor: "", descricao: "" });
+    if (!f.clienteId || !valor || !f.competencia || !f.vencimento) return setMsg({ erro: true, t: "Selecione o cliente e preencha valor, competência e vencimento." });
+    if (!pixConfigurado(config)) return setMsg({ erro: true, t: "Configure a chave PIX do escritório antes de emitir boletos (em Cobrança e conciliação)." });
+    if (lancamentos.some(l => ehCobranca(l) && l.clienteId === f.clienteId && compDe(l) === f.competencia && (l.tipoCobranca || "Honorário") === f.tipo && l.status !== "cancelado")) return setMsg({ erro: true, t: "Esse cliente já tem uma cobrança desse tipo nessa competência." });
+    setBusy(true); setMsg(null);
+    try {
+      await db.collection("lancamentos").add({
+        tipo: "receita", descricao: f.descricao.trim() || `${f.tipo} — ${compLegivel(f.competencia)}`, clienteId: f.clienteId,
+        categoria: f.tipo === "Honorário" ? "Honorários contratuais" : f.tipo === "Honorário de êxito" ? "Honorários de êxito" : f.tipo === "Consultoria" ? "Consultoria jurídica" : f.tipo === "Reembolso de custas" ? "Reembolso de custas" : "Outras receitas",
+        contaId: contas[0]?.id || null, valor, vencimento: f.vencimento, forma: "PIX", processo: "", obs: "", status: "pendente", pagoEm: null, valorPago: null,
+        tipoCobranca: f.tipo, competencia: f.competencia, avulso: true, criadoEm: Date.now(), criadoPor: me.nome,
+      });
+      setMsg({ t: `Boleto de ${brl(valor)} emitido para ${clientesMap[f.clienteId]?.nome}. Ele aparece em “Cobranças da competência” ${f.competencia}.` });
+      setComp(f.competencia);
+      setF({ ...f, clienteId: "", valor: "", descricao: "", vencimento: vencimentoDaCompetencia(f.competencia, 10) });
+    } catch (err) { setMsg({ erro: true, t: "Não consegui emitir o boleto." }); }
+    setBusy(false);
   }
   return (
     <Card>
-      <div className="section-title">Emitir boleto avulso</div>
-      <div className="small muted" style={{ marginBottom: 12 }}>Para o honorário mensal, use “Gerar cobranças do mês” abaixo. Este é para uma cobrança pontual. O PDF sai com QR Code PIX do escritório.</div>
+      <div className="section-title">Emitir boleto</div>
+      <div className="small muted" style={{ marginBottom: 12 }}>Para o honorário mensal, use “Gerar cobranças do mês” abaixo. Este é para boleto avulso, de um serviço pontual. O PDF sai com QR Code e chave PIX do escritório.</div>
       <form onSubmit={emitir} className="boleto-grid">
-        <Field label="Cliente"><select value={f.clienteId} onChange={e => setF({ ...f, clienteId: e.target.value })}><option value="">Selecionar…</option>{clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></Field>
-        <Field label="Tipo"><select value={f.tipo} onChange={e => setF({ ...f, tipo: e.target.value })}>{TIPOS_COBRANCA.map(t => <option key={t}>{t}</option>)}</select></Field>
+        <Field label="Cliente"><select value={f.clienteId} onChange={e => { const id = e.target.value; setF(b => ({ ...b, clienteId: id, vencimento: vencimentoDaCompetencia(b.competencia, diaDo(id)) })); }}><option value="">Selecionar…</option>{clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></Field>
+        <Field label="Tipo de boleto"><select value={f.tipo} onChange={e => setF({ ...f, tipo: e.target.value })}>{TIPOS_COBRANCA.map(t => <option key={t}>{t}</option>)}</select></Field>
         <Field label="Valor (R$)"><MoneyInput value={f.valor} onChange={v => setF({ ...f, valor: v })} /></Field>
-        <Field label="Competência"><input type="month" value={f.competencia} onChange={e => setF({ ...f, competencia: e.target.value })} /></Field>
+        <Field label="Competência"><input type="month" value={f.competencia} onChange={e => { const c = e.target.value; setF(b => ({ ...b, competencia: c, vencimento: c ? vencimentoDaCompetencia(c, diaDo(b.clienteId)) : b.vencimento })); }} /></Field>
         <Field label="Vencimento"><input type="date" value={f.vencimento} onChange={e => setF({ ...f, vencimento: e.target.value })} /></Field>
         <Field label="Descrição (opcional)"><input value={f.descricao} onChange={e => setF({ ...f, descricao: e.target.value })} placeholder="Ex.: Elaboração de contrato" /></Field>
         <div className="boleto-btn"><Button type="submit" icon="guia" disabled={busy}>{busy ? "Emitindo…" : "Emitir boleto"}</Button></div>
       </form>
-      {msg && <div className="note" style={{ marginTop: 8 }}>{msg}</div>}
+      {msg && <div className={cx("note", msg.erro && "neg")} style={{ marginTop: 8 }}>{msg.t}</div>}
     </Card>
   );
 }
-function RelatorioSituacaoCard({ comps }) {
-  const { downloads } = useCap();
-  const { lancamentos, clientesMap, config } = useData();
-  const [comp, setComp] = useState(comps[0] || mesKey(hojeISO())); const [fmt, setFmt] = useState("xlsx"); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
-  useEffect(() => { if (comps.length && !comps.includes(comp)) setComp(comps[0]); }, [comps.join()]);
-  const cobs = lancamentos.filter(l => l.tipo === "receita" && compDe(l) === comp && l.status !== "cancelado").map(l => ({ cliente: clientesMap[l.clienteId]?.nome || l.descricao, documento: clientesMap[l.clienteId]?.documento || "", vencimento: l.vencimento, valor: l.valor, sit: situacaoCob(l), tipo: l.tipoCobranca || l.categoria, pagoEm: l.pagoEm })).sort((a, b) => a.cliente.localeCompare(b.cliente));
-  const grupos = { pago: "Em dia / pagos", atrasada: "Atrasados", pendente: "Pendentes" };
-  async function gerar(qual) {
-    setBusy(true); setMsg("");
-    const secs = (qual === "todas" ? Object.keys(grupos) : [qual]).map(k => ({ nome: grupos[k], itens: cobs.filter(c => c.sit === k) }));
-    const base = `clientes-${qual === "todas" ? "todas-situacoes" : qual}-${comp}`;
-    try {
-      if (fmt === "xlsx") {
-        const cab = ["Cliente", "CPF/CNPJ", "Tipo", "Vencimento", "Valor (R$)", "Situação", "Pago em"];
-        const linha = c => [c.cliente, c.documento, c.tipo, dataBR(c.vencimento), c.valor / 100, SIT_LBL[c.sit], c.pagoEm ? dataBR(c.pagoEm) : ""];
-        const abas = qual === "todas" ? [{ nome: "Geral", linhas: [cab, ...cobs.map(linha)] }, ...secs.map(s => ({ nome: s.nome.replace("/", "-"), linhas: [cab, ...s.itens.map(linha)] }))] : [{ nome: secs[0].nome.replace("/", "-"), linhas: [cab, ...secs[0].itens.map(linha)] }];
-        await exportarXLSX(downloads, base + ".xlsx", abas);
-      } else await pdfRelatorio(downloads, `Clientes por situação · competência ${compLabel(comp)}`, secs, base + ".pdf", config);
-    } catch (e) { setMsg("Não foi possível gerar o arquivo agora."); }
-    setBusy(false);
-  }
-  return (
-    <Card>
-      <div className="section-title">Relatório de clientes por situação</div>
-      <div className="small muted" style={{ marginBottom: 12 }}>Gera, em Excel ou PDF, a lista de clientes de cada situação de cobrança. “Todas juntas” traz tudo: no Excel, uma aba geral e uma aba para cada situação; no PDF, uma seção para cada situação. Cobranças canceladas não entram.</div>
-      <div className="btn-row">
-        <select className="fselect" value={comp} onChange={e => setComp(e.target.value)} aria-label="Competência">{(comps.length ? comps : [comp]).map(c => <option key={c} value={c}>Competência {c}</option>)}</select>
-        <select className="fselect" value={fmt} onChange={e => setFmt(e.target.value)} aria-label="Formato"><option value="xlsx">Excel</option><option value="pdf">PDF</option></select>
-        <Button small variant="outline" icon="file" disabled={busy} onClick={() => gerar("pago")}>Em dia / pagos</Button>
-        <Button small variant="outline" icon="file" disabled={busy} onClick={() => gerar("atrasada")}>Atrasados</Button>
-        <Button small variant="outline" icon="file" disabled={busy} onClick={() => gerar("pendente")}>Pendentes</Button>
-        <Button small icon="download" disabled={busy} onClick={() => gerar("todas")}>Todas juntas</Button>
-      </div>
-      {msg && <div className="note neg" style={{ marginTop: 10 }}>{msg}</div>}
-    </Card>
-  );
-}
+
+/* Cobranças da competência */
 function CobrancasCompetenciaCard({ comp, setComp }) {
   const { db, downloads } = useCap();
   const { me, lancamentos, clientes, clientesMap, contas, config, acoes } = useData();
   const pode = PAPEIS[me.papel]?.pode;
-  const [vencMes, setVencMes] = useState(mesKey(addMeses(comp + "-01", 1)));
-  const [busca, setBusca] = useState(""); const [ordem, setOrdem] = useState("vencimento"); const [fSit, setFSit] = useState("");
-  const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const [confirm, setConfirm] = useState(false); const [delId, setDelId] = useState(null);
-  useEffect(() => { setVencMes(mesKey(addMeses(comp + "-01", 1))); setConfirm(false); }, [comp]);
-  const todas = lancamentos.filter(l => l.tipo === "receita" && compDe(l) === comp && l.status !== "cancelado" && (l.tipoCobranca || l.competencia));
-  const lista = todas.filter(l => (!busca || norm(clientesMap[l.clienteId]?.nome || l.descricao).includes(norm(busca))) && (!fSit || situacaoCob(l) === fSit)).sort((a, b) => {
-    if (ordem === "nome") return (clientesMap[a.clienteId]?.nome || "").localeCompare(clientesMap[b.clienteId]?.nome || "");
-    if (ordem === "valor") return b.valor - a.valor;
-    if (ordem === "situacao") return ["atrasada", "pendente", "pago"].indexOf(situacaoCob(a)) - ["atrasada", "pendente", "pago"].indexOf(situacaoCob(b));
+  const [mesVenc, setMesVenc] = useState(mesSeguinte(comp));
+  const [busca, setBusca] = useState(""); const [ordem, setOrdem] = useState("vencimento");
+  const [res, setRes] = useState(null); const [busy, setBusy] = useState(""); const [confirm, setConfirm] = useState(false); const [delId, setDelId] = useState(null); const [gerandoPdf, setGerandoPdf] = useState(null);
+  useEffect(() => { if (comp) setMesVenc(mesSeguinte(comp)); setConfirm(false); }, [comp]);
+  const doMes = lancamentos.filter(l => ehCobranca(l) && compDe(l) === comp);
+  const lista = doMes.filter(l => !busca.trim() || (clientesMap[l.clienteId]?.nome || "").toLowerCase().includes(busca.trim().toLowerCase())).sort((a, b) => {
+    const na = clientesMap[a.clienteId]?.nome || "", nb = clientesMap[b.clienteId]?.nome || "";
+    if (ordem === "nome") return na.localeCompare(nb);
+    if (ordem === "tipo") return (a.tipoCobranca || "Honorário").localeCompare(b.tipoCobranca || "Honorário") || na.localeCompare(nb);
     return a.vencimento.localeCompare(b.vencimento);
   });
-  const cnt = s => todas.filter(l => situacaoCob(l) === s).length;
   async function gerarMes() {
-    setBusy(true); setMsg("");
-    const ja = new Set(todas.filter(l => l.tipoCobranca === "Honorário" && !l.avulso).map(l => l.clienteId));
-    const alvo = clientes.filter(c => c.honorarioMensal > 0 && !ja.has(c.id));
-    const [y, m] = vencMes.split("-").map(Number); const ult = new Date(y, m, 0).getDate();
-    for (const c of alvo) {
-      await db.collection("lancamentos").add({
-        tipo: "receita", descricao: `Honorário mensal — ${compLabel(comp)}`, clienteId: c.id, categoria: "Honorários contratuais", contaId: contas[0]?.id || null,
-        valor: c.honorarioMensal, vencimento: `${vencMes}-${pad(Math.min(c.diaVencimento || 10, ult))}`, forma: "PIX", processo: "", obs: "", status: "pendente", pagoEm: null, valorPago: null,
-        tipoCobranca: "Honorário", competencia: comp, criadoEm: Date.now(), criadoPor: me.nome,
-      });
-    }
-    setBusy(false);
-    setMsg(alvo.length ? `${alvo.length} ${alvo.length === 1 ? "cobrança gerada" : "cobranças geradas"} para ${compLabel(comp)}.` : clientes.some(c => c.honorarioMensal > 0) ? "Todos os clientes com honorário já têm cobrança nesta competência." : "Nenhum cliente tem honorário mensal definido. Defina os valores no quadro acima.");
+    setBusy("gerar"); setRes(null);
+    try {
+      if (!pixConfigurado(config)) throw new Error("Configure a chave PIX do escritório antes de gerar cobranças (em Cobrança e conciliação).");
+      const jaTem = new Set(doMes.map(l => l.clienteId));
+      const alvos = clientes.filter(c => c.honorarioMensal > 0 && c.honorarioAtivo !== false && !jaTem.has(c.id));
+      let geradas = 0; const erros = [];
+      for (const c of alvos) {
+        try {
+          await db.collection("lancamentos").add({
+            tipo: "receita", descricao: `Honorário mensal — ${compLegivel(comp)}`, clienteId: c.id, categoria: "Honorários contratuais", contaId: contas[0]?.id || null,
+            valor: c.honorarioMensal, vencimento: mesVenc ? vencimentoNoMes(mesVenc, c.diaVencimento) : vencimentoDaCompetencia(comp, c.diaVencimento), forma: "PIX", processo: "", obs: "", status: "pendente", pagoEm: null, valorPago: null,
+            tipoCobranca: "Honorário", competencia: comp, criadoEm: Date.now(), criadoPor: me.nome,
+          }); geradas++;
+        } catch (e) { erros.push(`${c.nome}: ${e.message || e}`); }
+      }
+      setRes({ ok: true, t: `${geradas} cobrança(s) gerada(s)${erros.length ? ` — ${erros.length} com erro: ${erros.join("; ")}` : "."}${jaTem.size ? ` ${jaTem.size} cliente(s) já tinham cobrança nesta competência.` : ""}${!geradas && !clientes.some(c => c.honorarioMensal > 0) ? " Nenhum cliente tem honorário mensal definido." : ""}` });
+    } catch (e) { setRes({ ok: false, t: e.message }); }
+    setBusy("");
   }
-  async function pdfTodos() {
-    if (!lista.length) return; setBusy(true); setMsg("Gerando o PDF…");
-    try { await pdfCobrancas(downloads, lista, clientesMap, config, `cobrancas-${comp}.pdf`); setMsg(`PDF com ${lista.length} cobranças gerado.`); } catch (e) { setMsg("Não foi possível gerar o PDF agora."); }
-    setBusy(false);
+  async function baixarTodos() {
+    setBusy("zip"); setRes(null);
+    try { await zipCobrancas(downloads, doMes.slice().sort((a, b) => a.vencimento.localeCompare(b.vencimento)), clientesMap, config || {}, comp); }
+    catch (e) { setRes({ ok: false, t: "Não consegui gerar os PDFs." }); }
+    setBusy("");
   }
-  async function pdfUm(l) { try { await pdfCobrancas(downloads, [l], clientesMap, config, `cobranca-${norm(clientesMap[l.clienteId]?.nome || "cliente").replace(/ /g, "-")}-${comp}.pdf`); } catch (e) { setMsg("Não foi possível gerar o PDF agora."); } }
+  async function pdfUm(l) { setGerandoPdf(l.id); try { await pdfCobrancas(downloads, [l], clientesMap, config || {}); } catch (e) { setRes({ ok: false, t: "Não consegui gerar o PDF." }); } setGerandoPdf(null); }
   async function excluirTodos() {
-    setBusy(true); const alvo = todas.filter(l => l.status !== "pago");
-    for (const l of alvo) await db.doc("lancamentos/" + l.id).delete();
-    setBusy(false); setConfirm(false); setMsg(`${alvo.length} cobranças em aberto excluídas. As já pagas foram mantidas.`);
+    setBusy("excluir"); setConfirm(false);
+    try { for (const l of doMes) await db.doc("lancamentos/" + l.id).delete(); setRes({ ok: true, t: `${doMes.length} cobrança(s) de ${comp} excluída(s).` }); }
+    catch (e) { setRes({ ok: false, t: "Não consegui excluir as cobranças." }); }
+    setBusy("");
   }
-  async function marcar(l) {
-    if (l.status === "pago") await db.doc("lancamentos/" + l.id).update({ status: "pendente", pagoEm: null, valorPago: null, atualizadoPor: me.nome, atualizadoEm: Date.now() });
-    else await db.doc("lancamentos/" + l.id).update({ status: "pago", pagoEm: hojeISO(), valorPago: l.valor, baixadoPor: me.nome, atualizadoEm: Date.now() });
+  async function marcar(l, novo) {
+    if (novo === "pago") await db.doc("lancamentos/" + l.id).update({ status: "pago", pagoEm: hojeISO(), valorPago: l.valor, baixadoPor: me.nome, atualizadoEm: Date.now() });
+    else await db.doc("lancamentos/" + l.id).update({ status: "pendente", pagoEm: null, valorPago: null, atualizadoPor: me.nome, atualizadoEm: Date.now() });
   }
   async function excluir(l) { await db.doc("lancamentos/" + l.id).delete(); setDelId(null); }
+  const nPagas = doMes.filter(l => l.status === "pago").length;
   return (
     <Card style={{ padding: 0 }}>
       <div className="card-head wrap-head">
         <div className="section-title" style={{ margin: 0 }}>Cobranças da competência</div>
         <div className="btn-row">
           <label className="mini-f"><span className="tiny muted">Competência</span><input type="month" className="fselect" value={comp} onChange={e => e.target.value && setComp(e.target.value)} /></label>
-          <label className="mini-f"><span className="tiny muted">Vencimento</span><input type="month" className="fselect" value={vencMes} onChange={e => e.target.value && setVencMes(e.target.value)} /></label>
+          {pode && <label className="mini-f" title="Mês de vencimento das cobranças geradas. O dia é o de cada cliente (configurado no honorário)."><span className="tiny muted">Vencimento</span><input type="month" className="fselect" value={mesVenc} onChange={e => setMesVenc(e.target.value)} /></label>}
         </div>
       </div>
       <div style={{ padding: "14px 20px 4px" }}>
         <div className="btn-row" style={{ marginBottom: 12 }}>
-          {pode && <Button small icon="repeat" disabled={busy} onClick={gerarMes}>Gerar cobranças do mês</Button>}
-          <Button small variant="outline" icon="download" disabled={busy || !lista.length} onClick={pdfTodos}>Baixar todos em PDF</Button>
-          {pode && (!confirm ? <Button small variant="danger" icon="trash" disabled={busy || !todas.length} onClick={() => setConfirm(true)}>Excluir todos</Button>
-            : <span className="btn-row"><span className="small">Excluir as {todas.filter(l => l.status !== "pago").length} cobranças em aberto de {compLabel(comp)}?</span><Button small variant="danger" onClick={excluirTodos}>Sim, excluir</Button><Button small variant="outline" onClick={() => setConfirm(false)}>Não</Button></span>)}
+          {pode && <Button small icon="repeat" disabled={!!busy} onClick={gerarMes}>{busy === "gerar" ? "Gerando…" : "Gerar cobranças do mês"}</Button>}
+          {pode && <Button small variant="outline" icon="download" disabled={!!busy || !doMes.length} onClick={baixarTodos}>{busy === "zip" ? "Baixando…" : "Baixar todos em PDF"}</Button>}
+          {pode && (!confirm ? <Button small variant="danger" icon="trash" disabled={!!busy || !doMes.length} onClick={() => setConfirm(true)}>{busy === "excluir" ? "Excluindo…" : "Excluir todos"}</Button>
+            : <span className="btn-row"><span className="small">Excluir TODAS as {doMes.length} cobrança(s) de {comp}?{nPagas ? ` ${nPagas} já paga(s) também sai(em) do caixa.` : ""} Essa ação não pode ser desfeita.</span><Button small variant="danger" onClick={excluirTodos}>Sim, excluir</Button><Button small variant="outline" onClick={() => setConfirm(false)}>Não</Button></span>)}
         </div>
         <div className="toolbar" style={{ marginBottom: 6 }}>
           <div className="search-box" style={{ maxWidth: "none" }}><Icon name="search" size={16} /><input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar por nome do cliente…" aria-label="Buscar por cliente" /></div>
-          <select className="fselect" value={fSit} onChange={e => setFSit(e.target.value)} aria-label="Situação"><option value="">Todas ({todas.length})</option><option value="atrasada">Atrasadas ({cnt("atrasada")})</option><option value="pendente">Pendentes ({cnt("pendente")})</option><option value="pago">Pagas ({cnt("pago")})</option></select>
-          <select className="fselect" value={ordem} onChange={e => setOrdem(e.target.value)} aria-label="Ordenar"><option value="vencimento">Ordenar por vencimento</option><option value="nome">Ordenar por nome</option><option value="valor">Ordenar por valor</option><option value="situacao">Ordenar por situação</option></select>
+          <select className="fselect" value={ordem} onChange={e => setOrdem(e.target.value)} aria-label="Ordenar"><option value="vencimento">Ordenar por vencimento</option><option value="nome">Ordenar por nome do cliente</option><option value="tipo">Ordenar por tipo (honorário, consultoria…)</option></select>
         </div>
-        {msg && <div className="note" style={{ margin: "8px 0" }}>{msg}</div>}
-        <div className="small muted">{todas.length} cobranças · {brl(todas.reduce((s, l) => s + l.valor, 0))} · recebido {brl(todas.filter(l => l.status === "pago").reduce((s, l) => s + (l.valorPago ?? l.valor), 0))}</div>
+        {res && <div className={cx("note", !res.ok && "neg")} style={{ margin: "8px 0" }}>{res.t}</div>}
+        <div className="small muted">{doMes.length} cobranças · {brl(doMes.reduce((s, l) => s + l.valor, 0))} · recebido {brl(doMes.filter(l => l.status === "pago").reduce((s, l) => s + (l.valorPago ?? l.valor), 0))}</div>
       </div>
       <div className="cob-list">
-        {lista.length === 0 && <Empty>Nenhuma cobrança em {compLabel(comp)}. {pode && "Use “Gerar cobranças do mês” ou emita um boleto avulso."}</Empty>}
+        {doMes.length === 0 ? <Empty>Nenhuma cobrança gerada para {comp} ainda.</Empty> : lista.length === 0 && <Empty>Nenhum cliente encontrado para “{busca}”.</Empty>}
         {lista.map(l => { const s = situacaoCob(l); return (
           <div key={l.id} className="cob-row">
             <button className="cob-main" onClick={() => acoes.abrir(l)}>
-              <span className="strong">{clientesMap[l.clienteId]?.nome || l.descricao}</span>
-              <span className="tiny muted">Vence {dataBR(l.vencimento)} · {brl(l.valor)}{l.status === "pago" ? " · pago em " + dataBR(l.pagoEm) : ""}</span>
+              <span className="strong">{clientesMap[l.clienteId]?.nome || "Cliente"}</span>
+              <span className="tiny muted">Vence {dataBR(l.vencimento)}{pode ? " · " + brl(l.valor) : ""}{l.status === "pago" ? " · pago em " + dataBR(l.pagoEm) : ""}</span>
             </button>
             <div className="cob-acts">
               <span className="tag tag-tipo">{l.tipoCobranca || "Honorário"}</span>
               <span className={cx("pill", s === "pago" ? "st-pago" : s === "atrasada" ? "st-venc" : "st-pend")}><span className="pill-dot" />{SIT_LBL[s]}</span>
-              {l.status !== "pago" && <Button small variant="outline" icon="pix" onClick={() => acoes.pix([l])}>Ver PIX</Button>}
-              <Button small variant="outline" icon="file" onClick={() => pdfUm(l)}>PDF</Button>
-              {pode && <Button small variant={l.status === "pago" ? "outline" : "primary"} icon={l.status === "pago" ? undefined : "check"} onClick={() => marcar(l)}>{l.status === "pago" ? "Reverter" : "Marcar pago"}</Button>}
-              {pode && (delId === l.id ? <Button small variant="danger" onClick={() => excluir(l)}>Confirmar</Button> : <Button small variant="danger" onClick={() => setDelId(l.id)}>Excluir</Button>)}
+              <Button small variant="outline" icon="pix" onClick={() => acoes.pix([l])}>Ver PIX</Button>
+              {pode && <Button small variant="outline" icon="file" disabled={gerandoPdf === l.id} onClick={() => pdfUm(l)}>{gerandoPdf === l.id ? "Gerando…" : "PDF"}</Button>}
+              {pode && (l.status === "pago" ? <Button small variant="outline" onClick={() => marcar(l, "pendente")}>Reverter</Button> : <Button small icon="check" onClick={() => marcar(l, "pago")}>Marcar pago</Button>)}
+              {pode && (delId === l.id ? <Button small variant="danger" onClick={() => excluir(l)}>Confirmar exclusão</Button> : <Button small variant="danger" onClick={() => setDelId(l.id)}>Excluir</Button>)}
             </div>
           </div>); })}
       </div>
@@ -2729,19 +2788,231 @@ function CobrancasCompetenciaCard({ comp, setComp }) {
   );
 }
 function HonorariosView() {
-  const { lancamentos } = useData();
-  const [comp, setComp] = useState(mesKey(hojeISO()));
-  const comps = [...new Set([mesKey(hojeISO()), ...lancamentos.filter(l => l.tipo === "receita" && (l.competencia || l.tipoCobranca)).map(compDe)])].sort().reverse();
+  // Padrão: mês anterior (em dezembro, a competência a ser cobrada é novembro).
+  const [comp, setComp] = useState(mesReferencia(-1));
   return (
     <div className="stack-v">
-      <div className="page-head"><div><h1>Honorários mensais</h1><div className="page-sub">Honorário por cliente, cobranças do mês com PIX e PDF, boletos avulsos e relatórios por situação.</div></div></div>
+      <div className="page-head"><div><h1>Honorários mensais</h1><div className="page-sub">Honorários por cliente e cobrança via PIX do escritório.</div></div></div>
+      <div className="note">O PIX gerado aqui é <b>estático</b> (o valor já vai embutido em cada cobrança) e funciona com a própria chave PIX do escritório, sem custo. Ele <b>não confirma pagamento sozinho</b>: alguém da equipe confere o extrato e marca a cobrança como paga, ou anexa o extrato em “Cobrança e conciliação” e a plataforma sugere quem já pagou.</div>
       <HonorarioMensalCard />
-      <BoletoAvulsoCard compPadrao={comp} />
-      <RelatorioSituacaoCard comps={comps} />
+      <BoletoAvulsoCard comp={comp} setComp={setComp} />
+      <RelatorioSituacaoCard comp={comp} />
       <CobrancasCompetenciaCard comp={comp} setComp={setComp} />
     </div>
   );
 }
+
+/* ============================================================
+   CONCILIAÇÃO DO EXTRATO (algoritmo do Way App)
+   O app SÓ SUGERE: ninguém é marcado como pago sem alguém conferir e confirmar.
+============================================================ */
+const PALAVRAS_VAZIAS = new Set(("LTDA ME EPP EIRELI SA S/A SS MEI DE DA DO DAS DOS E EM COM PARA POR COMERCIO SERVICOS SERVICO EMPRESA EMPREENDIMENTOS PARTICIPACOES HOLDING ADMINISTRACAO " +
+  "PIX TED DOC TEV TRANSF TRANSFERENCIA RECEBIDO RECEBIDA RECEB CRED CREDITO DEPOSITO DEP PAGAMENTO PAGTO PGTO REC ENVIADO CONTA CORRENTE BANCO AG CC OUTRA INSTITUICAO MESMA " +
+  "TITULARIDADE QR CODE CHAVE ESTATICO DINAMICO REMETENTE ORIGEM INTERNET ADVOGADOS ASSOCIADOS").split(" "));
+function tokensNome(t) { return semAcento(t).toUpperCase().replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(x => x.length >= 3 && !PALAVRAS_VAZIAS.has(x) && !/^\d+$/.test(x)); }
+function documentosNoTexto(e, chaveEscritorio) {
+  const a = new Set(); const d = digitos(e.documento); if (d.length === 11 || d.length === 14) a.add(d);
+  for (const m of String(e.descricao || "").match(/\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}|\d{3}\.?\d{3}\.?\d{3}-?\d{2}/g) || []) { const x = digitos(m); if (x.length === 11 || x.length === 14) a.add(x); }
+  [].concat(chaveEscritorio || []).forEach(k => k && a.delete(k));
+  return [...a];
+}
+function chavePagador(e, chaveEscritorio) {
+  const doc = documentosNoTexto(e, chaveEscritorio).find(d => d.length === 11 || d.length === 14);
+  if (doc) return `doc:${doc}`;
+  const t = tokensNome(e.descricao); return t.length ? `nome:${t.join(" ")}` : "";
+}
+function cpfsMascarados(t) { const r = []; for (const m of String(t || "").matchAll(/\*{3}\.?(\d{3})\.?(\d{3})-?\*{2}/g)) r.push(m[1] + m[2]); return r; }
+function semelhancaNome(nomeCli, desc) {
+  const dc = tokensNome(nomeCli); if (!dc.length) return 0; const de = tokensNome(desc); if (!de.length) return 0;
+  let ac = 0; for (const t of dc) if (de.some(e => e === t || (e.length >= 4 && t.startsWith(e)) || (t.length >= 4 && e.startsWith(t)))) ac++;
+  return ac / dc.length;
+}
+const diaN = iso => new Date(`${iso}T12:00:00`).getTime() / 86400000;
+function dentroDaJanela(e, c) { return e.data >= `${compDe(c)}-01` && diaN(e.data) - diaN(c.vencimento) <= 120; }
+function combinacaoQueSoma(cobs, alvo) {
+  const lista = cobs.slice(0, 12); let achada = null;
+  (function busca(ini, esc, soma) {
+    if (achada) return; if (esc.length >= 2 && soma === alvo) { achada = [...esc]; return; }
+    if (esc.length === 4 || soma > alvo) return;
+    for (let i = ini; i < lista.length; i++) { esc.push(lista[i]); busca(i + 1, esc, soma + lista[i].valor); esc.pop(); }
+  })(0, [], 0);
+  return achada;
+}
+function conciliarExtrato(entradas, lancamentos, clientes, pagadores, chaveEscritorio) {
+  const cliMap = Object.fromEntries(clientes.map(c => [c.id, c]));
+  const abertas = lancamentos.filter(l => l.tipo === "receita" && ["pendente", "vencido"].includes(statusOf(l))).sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+  const doCliente = id => abertas.filter(c => c.clienteId === id);
+  const porDoc = {}; clientes.forEach(c => { const d = digitos(c.documento); if (d.length === 11 || d.length === 14) porDoc[d] = c.id; });
+  const conhecidos = Object.fromEntries(pagadores.map(p => [p.chave, p.clienteId]));
+  function identificar(e) {
+    for (const d of documentosNoTexto(e, chaveEscritorio)) {
+      if (porDoc[d]) return { ids: [porDoc[d]], como: "CPF/CNPJ do cadastro", forte: true };
+      if (d.length === 14) { const raiz = clientes.filter(c => digitos(c.documento).slice(0, 8) === d.slice(0, 8)); if (raiz.length === 1) return { ids: [raiz[0].id], como: "raiz do CNPJ (filial/matriz)", forte: false }; }
+    }
+    const ch = chavePagador(e, chaveEscritorio);
+    if (ch && conhecidos[ch]) return { ids: [conhecidos[ch]], como: "pagador já confirmado antes", forte: true };
+    const descN = semAcento(e.descricao).toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const tx = abertas.find(c => { const t = "MD" + compDe(c).replace("-", "") + String(c.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 14); return descN.includes(t.toUpperCase()); });
+    if (tx) return { ids: [tx.clienteId], como: "identificador do PIX", forte: true };
+    const masc = cpfsMascarados(e.descricao);
+    if (masc.length) { const c = clientes.filter(c => { const d = digitos(c.documento); return d.length === 11 && masc.includes(d.slice(3, 9)); }); if (c.length === 1) return { ids: [c[0].id], como: "CPF (mascarado) do cadastro", forte: false }; }
+    const pn = clientes.map(c => ({ id: c.id, s: semelhancaNome(c.nome, e.descricao) })).filter(x => x.s >= 0.6).sort((a, b) => b.s - a.s);
+    if (pn.length) { const m = pn.filter(x => x.s === pn[0].s); return { ids: m.map(x => x.id), como: "nome do cliente", forte: m.length === 1 && pn[0].s >= 0.99 }; }
+    return { ids: [], como: "", forte: false };
+  }
+  const out = [];
+  for (const e of entradas) {
+    if (!(e.valor > 0)) continue;
+    const v = e.valor, id = identificar(e);
+    const it = { e, situacao: "nao_identificado", ids: [], opcoes: [], motivo: "" };
+    if (id.ids.length) {
+      const dc = id.ids.flatMap(doCliente), igual = dc.filter(c => c.valor === v);
+      it.opcoes = dc.map(c => c.id);
+      if (id.ids.length > 1) { it.situacao = "conferir"; it.motivo = `Nome parecido com mais de um cliente (${id.ids.map(x => cliMap[x]?.nome).join(", ")}).`; if (igual.length === 1) it.ids = [igual[0].id]; }
+      else if (igual.length === 1 && id.forte && dentroDaJanela(e, igual[0])) { it.situacao = "sugerido"; it.ids = [igual[0].id]; it.motivo = `Valor exato e pagador identificado pelo ${id.como}.`; }
+      else if (igual.length === 1) { it.situacao = "conferir"; it.ids = [igual[0].id]; it.motivo = dentroDaJanela(e, igual[0]) ? `Valor exato; pagador reconhecido só pelo ${id.como}. Confira se é mesmo esse cliente.` : "Valor e cliente batem, mas a data do pagamento está longe do vencimento."; }
+      else if (igual.length > 1) { it.situacao = "conferir"; it.ids = [igual[0].id]; it.motivo = `O cliente tem ${igual.length} cobranças em aberto com esse valor. Escolha qual foi paga (sugeri a mais antiga).`; }
+      else if (dc.length) { const combo = combinacaoQueSoma(dc, v); it.situacao = "conferir"; if (combo) { it.ids = combo.map(c => c.id); it.motivo = `Parece pagamento de ${combo.length} cobranças juntas (a soma dá o valor exato).`; } else it.motivo = `Cliente reconhecido pelo ${id.como}, mas o valor não bate com nenhuma cobrança em aberto.`; }
+      else { it.situacao = "conferir"; it.motivo = `Pagamento de ${cliMap[id.ids[0]]?.nome || "cliente"} reconhecido pelo ${id.como}, mas ele não tem cobrança em aberto (já foi baixada ou ainda não foi gerada?).`; }
+    } else {
+      const pv = abertas.filter(c => c.valor === v && dentroDaJanela(e, c));
+      if (pv.length) { it.situacao = "conferir"; it.opcoes = pv.map(c => c.id); if (pv.length === 1) { it.ids = [pv[0].id]; it.motivo = `Só o valor bate com a cobrança de ${cliMap[pv[0].clienteId]?.nome || "um cliente"}. O pagador não foi reconhecido.`; } else it.motivo = `${pv.length} cobranças em aberto têm esse valor. Escolha de qual cliente é.`; }
+    }
+    out.push(it);
+  }
+  const usadas = new Set(), ord = { sugerido: 0, conferir: 1, nao_identificado: 2 };
+  for (const it of [...out].sort((a, b) => ord[a.situacao] - ord[b.situacao])) {
+    if (it.ids.some(x => usadas.has(x))) { it.ids = []; if (it.situacao === "sugerido") { it.situacao = "conferir"; it.motivo = "Outra entrada do extrato já foi sugerida para essa mesma cobrança. Confira se não é pagamento em duplicidade."; } }
+    it.ids.forEach(x => usadas.add(x));
+  }
+  return out;
+}
+function chaveExtrato(m, vistos) {
+  if (m.fitid) return `fitid:${m.fitid}`;
+  const base = `${m.data}|${(m.valor / 100).toFixed(2)}|${semAcento(m.descricao).toUpperCase().replace(/\s+/g, " ").trim()}`;
+  vistos[base] = (vistos[base] || 0) + 1; return `${base}|${vistos[base]}`;
+}
+async function idDaChave(ch) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ch)); return "x" + Array.from(new Uint8Array(b)).slice(0, 12).map(x => x.toString(16).padStart(2, "0")).join(""); }
+
+function ConciliacaoCard() {
+  const { db, sample } = useCap();
+  const { me, lancamentos, clientes, clientesMap, contas, config } = useData();
+  const { docs: extrato } = useCollection("extrato");
+  const { docs: pagadores } = useCollection("pagadores");
+  const pode = PAPEIS[me.papel]?.pode;
+  const [lendo, setLendo] = useState(false); const [aviso, setAviso] = useState(null);
+  const [desmarcados, setDesmarcados] = useState(new Set()); const [mandarConferir, setMandarConferir] = useState(new Set());
+  const [escolhas, setEscolhas] = useState({}); const [salvando, setSalvando] = useState(null); const [verNao, setVerNao] = useState(false);
+  const [contaId, setContaId] = useState("");
+  useEffect(() => { if (!contaId && contas[0]) setContaId(contas[0].id); }, [contas]);
+  const chaveEsc = [digitos(config?.pix), digitos(config?.cnpj)].filter(d => d.length === 11 || d.length === 14);
+  const abertasL = lancamentos.filter(l => l.tipo === "receita" && ["pendente", "vencido"].includes(statusOf(l))).sort((a, b) => (clientesMap[a.clienteId]?.nome || "").localeCompare(clientesMap[b.clienteId]?.nome || "") || a.vencimento.localeCompare(b.vencimento));
+  const cobMap = Object.fromEntries(abertasL.map(l => [l.id, l]));
+  const pendentes = extrato.filter(e => (e.status === "aberto" || e.status === "pendente") && e.valor > 0).sort((a, b) => a.data.localeCompare(b.data));
+  const resultado = useMemo(() => {
+    const r = conciliarExtrato(pendentes, lancamentos, clientes, pagadores, chaveEsc);
+    r.forEach(it => { if (it.situacao === "sugerido" && mandarConferir.has(it.e.id)) { it.situacao = "conferir"; it.motivo = "Você marcou que essa sugestão não está certa. Escolha a cobrança certa ou ignore."; } });
+    return r;
+  }, [pendentes.map(e => e.id).join(), lancamentos, clientes, pagadores, mandarConferir, chaveEsc.join()]);
+  const sugeridos = resultado.filter(i => i.situacao === "sugerido"), conferir = resultado.filter(i => i.situacao === "conferir"), naoId = resultado.filter(i => i.situacao === "nao_identificado");
+  const selecionados = sugeridos.filter(i => !desmarcados.has(i.e.id));
+  const descCob = c => c ? `${clientesMap[c.clienteId]?.nome || "Cliente"} · ${c.tipoCobranca || c.categoria || "Honorário"} ${compDe(c)} · vence ${dataBR(c.vencimento)} · ${brl(c.valor)}` : "Cobrança";
+  async function anexar(ev) {
+    const f = ev.target.files?.[0]; ev.target.value = ""; if (!f) return;
+    setLendo(true); setAviso(null);
+    try {
+      const movs = await lerExtrato(f, sample);
+      const vistos = {}; const entradas = movs.map(m => ({ ...m, chave: chaveExtrato(m, vistos) })).filter(m => m.valor > 0);
+      if (!entradas.length) throw new Error("O extrato não tem nenhuma entrada (crédito) no período.");
+      const existentes = new Set(extrato.map(e => e.id)); let novas = 0;
+      for (const m of entradas) {
+        const id = await idDaChave(m.chave); if (existentes.has(id)) continue;
+        await db.doc("extrato/" + id).set({ chave: m.chave, data: m.data, valor: m.valor, descricao: m.descricao || "", documento: m.documento || null, fitid: m.fitid || "", arquivo: f.name, contaId: contaId || null, status: "aberto", cobrancaIds: [], importadoEm: Date.now(), importadoPor: me.nome });
+        existentes.add(id); novas++;
+      }
+      const per = entradas.map(m => m.data).sort();
+      setAviso({ ok: true, t: `Extrato lido${f.name.toLowerCase().endsWith(".pdf") ? " (pela IA, confira os valores)" : ""}: ${entradas.length} entrada(s) de ${dataBR(per[0])} a ${dataBR(per[per.length - 1])}. ` + (novas < entradas.length ? `${novas} nova(s); ${entradas.length - novas} já tinha(m) sido anexada(s) antes.` : `${novas} nova(s).`) });
+    } catch (err) {
+      setAviso({ ok: false, t: err && err.message === "sem-ia" ? "Para ler PDF preciso do assistente de IA, que não está disponível aqui. Use OFX, CSV ou Excel." : (err?.message && !/^[a-z-]+$/.test(err.message) ? err.message : "Não consegui ler o extrato. Tente OFX (o mais preciso), CSV, Excel ou PDF.") });
+    }
+    setLendo(false);
+  }
+  async function confirmar(it, ids) {
+    const e = it.e; if (!ids.length) return;
+    const nota = `Baixa pelo extrato bancário: ${dataBR(e.data)} · ${brl(e.valor)} · ${e.descricao}`.slice(0, 300);
+    for (const id of ids) {
+      const c = lancamentos.find(x => x.id === id);
+      await db.doc("lancamentos/" + id).update({ status: "pago", pagoEm: e.data, valorPago: ids.length === 1 ? e.valor : (c?.valor ?? 0), contaId: e.contaId || c?.contaId || null, forma: "PIX", conciliadoExtrato: e.id, obs: c?.obs ? `${c.obs}\n${nota}` : nota, baixadoPor: me.nome, atualizadoEm: Date.now() });
+    }
+    await db.doc("extrato/" + e.id).update({ status: "conciliado", cobrancaIds: ids, resolvidoEm: Date.now(), resolvidoPor: me.nome });
+    const donos = [...new Set(ids.map(id => lancamentos.find(x => x.id === id)?.clienteId).filter(Boolean))];
+    const ch = chavePagador(e, chaveEsc);
+    if (donos.length === 1 && ch) await db.doc("pagadores/" + (await idDaChave(ch))).set({ chave: ch, clienteId: donos[0], atualizadoEm: Date.now(), atualizadoPor: me.nome });
+  }
+  async function confirmarUm(it, ids) { setSalvando(it.e.id); setAviso(null); try { await confirmar(it, ids); } catch (err) { setAviso({ ok: false, t: "Não consegui dar baixa: " + (err.message || err) }); } setSalvando(null); }
+  async function confirmarSelecionados() {
+    if (!selecionados.length) return; setSalvando("lote"); setAviso(null); let ok = 0; const erros = [];
+    for (const it of selecionados) { try { await confirmar(it, it.ids); ok++; } catch (err) { erros.push(err.message || String(err)); } }
+    setAviso({ ok: !erros.length, t: `${ok} cobrança(s) marcada(s) como paga(s).${erros.length ? ` ${erros.length} com erro: ${erros.join("; ")}` : ""}` }); setSalvando(null);
+  }
+  async function ignorar(it) { setSalvando(it.e.id); await db.doc("extrato/" + it.e.id).update({ status: "ignorado", resolvidoEm: Date.now(), resolvidoPor: me.nome }); setSalvando(null); }
+  const escolhaDe = it => escolhas[it.e.id] ?? it.ids;
+  const alternarEscolha = (it, id) => { const a = escolhaDe(it); setEscolhas(s => ({ ...s, [it.e.id]: a.includes(id) ? a.filter(x => x !== id) : [...a, id] })); };
+  const linhaE = e => <div className="conc-mov"><span className="small strong">{dataBR(e.data)} · <span className="pos">{brl(e.valor)}</span></span><span className="tiny muted">{e.descricao || "(sem descrição)"}</span></div>;
+  function itemConferencia(it) {
+    const esc = escolhaDe(it); const rel = [...new Set([...it.ids, ...it.opcoes, ...esc])].filter(id => cobMap[id]);
+    const soma = esc.reduce((s, id) => s + (cobMap[id]?.valor || 0), 0); const ocupado = salvando === it.e.id || salvando === "lote";
+    return (
+      <div key={it.e.id} className="conc-item">
+        {linhaE(it.e)}
+        {it.motivo && <div className="tiny conc-motivo"><Icon name="alert" size={13} />{it.motivo}</div>}
+        <div className="conc-opts">
+          {rel.map(id => <label key={id} className="chk small"><input type="checkbox" checked={esc.includes(id)} onChange={() => alternarEscolha(it, id)} />{descCob(cobMap[id])}</label>)}
+          <select className="fselect" value="" onChange={ev => ev.target.value && alternarEscolha(it, ev.target.value)} aria-label="Escolher cobrança"><option value="">{rel.length ? "Outra cobrança em aberto…" : "Escolha a cobrança em aberto que foi paga…"}</option>{abertasL.filter(c => !rel.includes(c.id)).map(c => <option key={c.id} value={c.id}>{descCob(c)}</option>)}</select>
+        </div>
+        {pode && <div className="btn-row" style={{ marginTop: 8 }}>
+          <Button small icon="check" disabled={ocupado || !esc.length} onClick={() => confirmarUm(it, esc)}>{salvando === it.e.id ? "Salvando…" : esc.length > 1 ? `Confirmar ${esc.length} como pagas` : "Confirmar como pago"}</Button>
+          <Button small variant="outline" disabled={ocupado} onClick={() => ignorar(it)}>Não é cobrança (ignorar)</Button>
+          {esc.length > 0 && soma !== it.e.valor && <span className="tiny neg">Soma das cobranças ({brl(soma)}) diferente da entrada ({brl(it.e.valor)})</span>}
+        </div>}
+      </div>
+    );
+  }
+  return (
+    <Card>
+      <div className="conc-head">
+        <div className="section-title" style={{ margin: 0 }}>Conciliar extrato bancário</div>
+        {pode && <div className="btn-row">
+          {contas.length > 1 && <select className="fselect" value={contaId} onChange={e => setContaId(e.target.value)} aria-label="Conta do extrato">{contas.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select>}
+          <label className={cx("btn btn-primary", lendo && "disabled")}><Icon name="upload" size={16} />{lendo ? "Lendo extrato…" : "Anexar extrato"}<input type="file" hidden disabled={lendo} accept=".ofx,.qfx,.csv,.txt,.xlsx,.xls,.pdf" onChange={anexar} /></label>
+        </div>}
+      </div>
+      <p className="small muted">Anexe o extrato da conta do escritório (<b>OFX</b> é o mais preciso; também aceita CSV, Excel .xlsx e PDF). A plataforma compara valor, data, nome e CPF/CNPJ do pagador com as cobranças em aberto e <b>sugere</b> quem pagou. Nada é marcado como pago sem alguém conferir e confirmar.</p>
+      {aviso && <div className={cx("note", !aviso.ok && "neg")} style={{ marginBottom: 12 }}>{aviso.t}</div>}
+      {resultado.length === 0 && <div className="small muted">Nenhuma entrada do extrato aguardando conferência.</div>}
+      {sugeridos.length > 0 && (
+        <div className="conc-sec">
+          <div className="conc-sec-h"><span className="strong small"><Icon name="sparkles" size={14} /> Pagamentos identificados <span className="pill st-pago">{sugeridos.length}</span></span>
+            {pode && <Button small icon="check" disabled={!!salvando || !selecionados.length} onClick={confirmarSelecionados}>{salvando === "lote" ? "Dando baixa…" : `Confirmar selecionados (${selecionados.length})`}</Button>}</div>
+          <div className="tiny muted" style={{ marginBottom: 6 }}>Confira cada linha; desmarque o que não estiver certo antes de confirmar.</div>
+          {sugeridos.map(it => (
+            <div key={it.e.id} className="conc-item conc-sug-row">
+              <input type="checkbox" checked={!desmarcados.has(it.e.id)} onChange={() => setDesmarcados(s => { const n = new Set(s); n.has(it.e.id) ? n.delete(it.e.id) : n.add(it.e.id); return n; })} aria-label="Selecionar" />
+              <div style={{ flex: 1 }}>{linhaE(it.e)}<div className="small" style={{ marginTop: 4 }}><b>→ Marcar como pago:</b> {descCob(cobMap[it.ids[0]])}</div><div className="tiny muted">{it.motivo}</div></div>
+              <Button small variant="outline" disabled={!!salvando} onClick={() => setMandarConferir(s => new Set(s).add(it.e.id))}>Não é esse</Button>
+            </div>
+          ))}
+        </div>
+      )}
+      {conferir.length > 0 && <div className="conc-sec"><div className="conc-sec-h"><span className="strong small"><Icon name="alert" size={14} /> Para conferir <span className="pill st-pend">{conferir.length}</span></span></div>{conferir.map(itemConferencia)}</div>}
+      {naoId.length > 0 && <div className="conc-sec">
+        <button className="link-btn" onClick={() => setVerNao(v => !v)}>{verNao ? "▾" : "▸"} Entradas sem cobrança correspondente ({naoId.length})</button>
+        {verNao && <><div className="tiny muted" style={{ margin: "6px 0" }}>Nenhum valor ou pagador bateu com uma cobrança em aberto. Se alguma for de cliente, escolha a cobrança; se não for (rendimento, transferência entre contas etc.), ignore.</div>{naoId.map(itemConferencia)}</>}
+      </div>}
+    </Card>
+  );
+}
+
 function AcessoFinanceiroCard() {
   const { db } = useCap();
   const { me, colaboradores } = useData();
