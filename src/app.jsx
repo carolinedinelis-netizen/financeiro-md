@@ -1995,6 +1995,14 @@ function EquipeView() {
       if ((novo.senha || "").length < 6) return setMsg("A senha inicial precisa ter ao menos 6 caracteres.");
       setBusy(true);
       try {
+        // E-mail que já teve acesso e foi excluído: o login dele continua existindo, então só devolvemos o acesso.
+        const exc = await db.doc("excluidos/" + email.replace(/[^a-z0-9]/g, "_")).get().catch(() => null);
+        if (exc && exc.exists && exc.data().uid) {
+          await db.doc("colaboradores/" + exc.data().uid).set({ nome: novo.nome.trim(), email, papel: novo.papel, cor: novo.cor, criadoEm: Date.now() });
+          await db.doc("excluidos/" + email.replace(/[^a-z0-9]/g, "_")).delete();
+          setNovo(null); setMsg(`Acesso de ${email} restaurado. A pessoa entra com a senha que já tinha; se não lembrar, use “redefinir senha”.`);
+          setBusy(false); return;
+        }
         const uid = await auth.createUser(email, novo.senha);
         await db.doc("colaboradores/" + uid).set({ nome: novo.nome.trim(), email, papel: novo.papel, cor: novo.cor, criadoEm: Date.now() });
         setNovo(null); setMsg(`Acesso criado para ${email}. Passe a senha inicial para a pessoa; ela pode trocar em Configurações.`);
@@ -2012,7 +2020,18 @@ function EquipeView() {
   async function resetPin(c) {
     if (auth) { try { await auth.resetPassword(c.email); setMsg(`Enviamos para ${c.email} um link para criar uma nova senha.`); } catch (e) { setMsg("Não foi possível enviar o e-mail agora."); } return; }
     const prov = senhaProv(); await db.doc("colaboradores/" + c.id).update({ senhaHash: null, senhaProvisoria: prov }); setMsg(`Senha de ${c.nome} redefinida. Usuário: ${c.id} · senha provisória: ${prov}.`); }
-  async function remover(c) { await db.doc("colaboradores/" + c.id).delete(); }
+  const [excluir, setExcluir] = useState(null); const [excluindo, setExcluindo] = useState(false);
+  const socios = colaboradores.filter(c => c.papel === "socio");
+  async function remover(c) {
+    if (c.id === me.id) return setMsg("Você não pode excluir o seu próprio acesso.");
+    if (c.papel === "socio" && socios.length <= 1) return setMsg("Não é possível excluir o último sócio(a).");
+    setExcluindo(true);
+    try {
+      if (auth && c.email) await db.doc("excluidos/" + c.email.toLowerCase().replace(/[^a-z0-9]/g, "_")).set({ uid: c.id, email: c.email, nome: c.nome, excluidoEm: Date.now(), excluidoPor: me.nome });
+      await db.doc("colaboradores/" + c.id).delete(); setMsg(`Acesso de ${c.nome} excluído. ${auth ? "O e-mail não consegue mais ver nem alterar nada do financeiro." : "O usuário não consegue mais entrar."} Os lançamentos feitos por essa pessoa continuam no sistema.`); }
+    catch (e) { setMsg("Não foi possível excluir agora."); }
+    setExcluindo(false); setExcluir(null);
+  }
   return (
     <div className="stack-v">
       <div className="page-head"><div><h1>Equipe</h1><div className="page-sub">Quem acessa o financeiro e o que cada pessoa pode fazer.</div></div>{admin && <Button icon="plus" onClick={() => setNovo({ nome: "", login: "", papel: "financeiro", cor: CORES[3] })}>Adicionar pessoa</Button>}</div>
@@ -2027,12 +2046,20 @@ function EquipeView() {
                 <td className="muted mono small">{auth ? c.email : c.id}{c.senhaProvisoria ? " · aguardando 1º acesso" : ""}</td>
                 <td>{admin && c.id !== me.id ? <select className="fselect" value={c.papel} onChange={e => mudarPapel(c, e.target.value)}>{Object.entries(PAPEIS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select> : PAPEIS[c.papel]?.label}</td>
                 <td className="r tabnum">{lancamentos.filter(l => l.criadoPor === c.nome).length}</td>
-                <td className="r">{admin && c.id !== me.id && <span className="btn-row" style={{ justifyContent: "flex-end" }}><button className="link-btn" onClick={() => resetPin(c)}>redefinir senha</button><button className="link-btn neg" onClick={() => remover(c)}>remover</button></span>}</td>
+                <td className="r">{admin && c.id !== me.id && <span className="btn-row" style={{ justifyContent: "flex-end" }}><button className="link-btn" onClick={() => resetPin(c)}>redefinir senha</button><Button small variant="danger" icon="trash" onClick={() => setExcluir(c)}>Excluir acesso</Button></span>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </Card>
+      {excluir && (
+        <Modal title="Excluir acesso" onClose={() => setExcluir(null)}>
+          <p>Excluir o acesso de <b>{excluir.nome}</b> ({auth ? excluir.email : excluir.id})?</p>
+          <p className="small muted">A pessoa deixa de entrar no financeiro na hora. O que ela já lançou continua salvo. Se precisar, você pode cadastrá-la de novo depois em “Adicionar pessoa”.</p>
+          {excluir.papel === "socio" && socios.length <= 1 && <div className="note neg">Não é possível excluir o último sócio(a).</div>}
+          <div className="modal-actions"><Button variant="outline" onClick={() => setExcluir(null)}>Cancelar</Button><Button variant="danger" icon="trash" disabled={excluindo || (excluir.papel === "socio" && socios.length <= 1)} onClick={() => remover(excluir)}>{excluindo ? "Excluindo…" : "Sim, excluir acesso"}</Button></div>
+        </Modal>
+      )}
       <AcessoFinanceiroCard />
       <Card><div className="section-title">Níveis de acesso</div><div className="small"><p><b>Sócio(a):</b> acesso total, inclusive equipe e dados do escritório.</p><p><b>Financeiro:</b> lança, dá baixa, cria guias, clientes e contas.</p><p><b>Somente consulta:</b> vê tudo, mas não altera nada.</p><p style={{ marginBottom: 0 }}><b>Sem acesso:</b> tem login, mas não entra no financeiro.</p></div></Card>
       {novo && (
@@ -3159,7 +3186,7 @@ function AppShell({ me, onLogout }) {
   const [menu, setMenu] = useState(false);
   const [search, setSearch] = useState("");
   const [modal, setModal] = useState(null);
-  const { docs: colaboradores } = useCollection("colaboradores");
+  const { docs: colaboradores, loading: carregandoCol } = useCollection("colaboradores");
   const { docs: lancRaw, loading } = useCollection("lancamentos");
   const { docs: clientes } = useCollection("clientes");
   const { docs: contas } = useCollection("contas");
@@ -3194,6 +3221,9 @@ function AppShell({ me, onLogout }) {
     return a;
   }, [lancamentos]);
   useEffect(() => { aplicarTema(meAtual.tema); }, [meAtual.tema]);
+  if (!carregandoCol && colaboradores.length > 0 && !colaboradores.some(c => c.id === me.id)) return (
+    <div className="login-wrap"><div className="login-card"><div className="login-brand"><Logo size={100} /><div className="login-title" style={{ fontSize: 30 }}>Acesso removido</div><div className="login-sub">Seu acesso ao financeiro foi excluído. Fale com um sócio(a) se isso for um engano.</div></div><Button variant="outline" style={{ width: "100%", justifyContent: "center" }} onClick={onLogout}>Sair</Button></div></div>
+  );
   if (PAPEIS[meAtual.papel]?.bloqueado) return (
     <div className="login-wrap"><div className="login-card"><div className="login-brand"><Logo size={100} /><div className="login-title" style={{ fontSize: 30 }}>Sem acesso</div><div className="login-sub">{meAtual.nome}, seu acesso ao financeiro não está liberado. Peça a um sócio(a).</div></div><Button variant="outline" style={{ width: "100%", justifyContent: "center" }} onClick={onLogout}>Sair</Button></div></div>
   );
