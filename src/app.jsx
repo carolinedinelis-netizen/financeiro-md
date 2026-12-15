@@ -2060,6 +2060,12 @@ function ConfigView() {
   const [p0, setP0] = useState(""), [p1, setP1] = useState(""), [p2, setP2] = useState(""), [msgPin, setMsgPin] = useState("");
   const [esc_, setEsc] = useState(null); const [msgEsc, setMsgEsc] = useState("");
   const [nc, setNc] = useState({ tipo: "receita", nome: "" });
+  const [nome, setNome] = useState(me.nome || ""); const [msgNome, setMsgNome] = useState("");
+  async function salvarNome(e) {
+    e.preventDefault(); const n = nome.trim().replace(/\s+/g, " ");
+    if (n.length < 2) return setMsgNome("Digite o seu nome.");
+    try { await db.doc("colaboradores/" + me.id).update({ nome: n }); setNome(n); setMsgNome("Nome atualizado."); } catch (err) { setMsgNome("Não foi possível salvar agora."); }
+  }
   const tema = me.tema || "";
   async function mudarTema(t) { try { localStorage.setItem("md_fin_tema", t); } catch (e) {} aplicarTema(t); try { await db.doc("colaboradores/" + me.id).update({ tema: t }); } catch (e) {} }
   useEffect(() => { if (!esc_) setEsc({ razao: "Moutta & Dinelis Advogados Associados", cnpj: "", pix: "", banco: "", endereco: "", telefone: "", email: "", ...config }); }, [config]);
@@ -2078,8 +2084,17 @@ function ConfigView() {
   async function delCat(id) { await db.doc("categorias/" + id).delete(); }
   return (
     <div className="stack-v">
-      <div className="page-head"><div><h1>Configurações</h1><div className="page-sub">Seu acesso, dados do escritório e categorias.</div></div></div>
+      <div className="page-head"><div><h1>Configurações</h1><div className="page-sub">Seu nome, seu acesso, aparência, dados do escritório e categorias.</div></div></div>
       <div className="grid-2">
+        <Card>
+          <div className="section-title">Meu nome</div>
+          <div className="small muted" style={{ marginBottom: 10 }}>É o nome que aparece no menu, na saudação do painel e nos registros do que você lança ou baixa.</div>
+          <form onSubmit={salvarNome}>
+            <Field label="Nome"><input value={nome} onChange={e => { setNome(e.target.value); setMsgNome(""); }} maxLength={60} autoComplete="name" /></Field>
+            {msgNome && <div className="small gold-t" style={{ marginBottom: 8 }}>{msgNome}</div>}
+            <Button small type="submit" icon="check" disabled={nome.trim() === (me.nome || "")}>Salvar nome</Button>
+          </form>
+        </Card>
         <Card>
           <div className="section-title">Minha senha</div>
           <div className="small muted" style={{ marginBottom: 10 }}>{auth ? "E-mail" : "Usuário"}: <b className="mono">{auth ? me.email : me.id}</b></div>
@@ -2109,9 +2124,9 @@ function ConfigView() {
       </div>
       {esc_ && (
         <Card>
-          <div className="section-title">Dados do escritório (aparecem nas guias)</div>
+          <div className="section-title">Dados do escritório (aparecem nas guias, cobranças e relatórios)</div>
           <form onSubmit={salvarEsc}>
-            <div className="row2"><Field label="Razão social"><input disabled={!admin} value={esc_.razao} onChange={e => setEsc({ ...esc_, razao: e.target.value })} /></Field><Field label="CNPJ"><input disabled={!admin} value={esc_.cnpj} onChange={e => setEsc({ ...esc_, cnpj: e.target.value })} /></Field></div>
+            <div className="row2"><Field label="Nome do escritório (razão social)"><input disabled={!admin} value={esc_.razao} onChange={e => setEsc({ ...esc_, razao: e.target.value })} /></Field><Field label="CNPJ"><input disabled={!admin} value={esc_.cnpj} onChange={e => setEsc({ ...esc_, cnpj: e.target.value })} /></Field></div>
             <div className="row2"><Field label="Chave PIX" hint="Tipo, recebedor e cidade ficam em Cobrança e conciliação."><input disabled={!admin} value={esc_.pix} onChange={e => setEsc({ ...esc_, pix: e.target.value })} /></Field><Field label="Dados bancários"><input disabled={!admin} value={esc_.banco} onChange={e => setEsc({ ...esc_, banco: e.target.value })} placeholder="Banco, agência e conta" /></Field></div>
             <Field label="Endereço"><input disabled={!admin} value={esc_.endereco} onChange={e => setEsc({ ...esc_, endereco: e.target.value })} /></Field>
             <div className="row2"><Field label="Telefone"><input disabled={!admin} value={esc_.telefone} onChange={e => setEsc({ ...esc_, telefone: e.target.value })} /></Field><Field label="E-mail"><input disabled={!admin} value={esc_.email} onChange={e => setEsc({ ...esc_, email: e.target.value })} /></Field></div>
