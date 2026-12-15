@@ -101,6 +101,8 @@ export function criarShim() {
     signOut: () => sb.auth.signOut(),
     resetPassword: async email => { const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin }); if (error) falha(error); },
     updatePassword: async password => { const { error } = await sb.auth.updateUser({ password }); if (error) falha(error); },
+    updateEmail: async email => { const { data, error } = await sb.auth.updateUser({ email }); if (error) falha(error); return { imediato: !!(data && data.user && (data.user.email || "").toLowerCase() === email.toLowerCase()) }; },
+    adminSetEmail: async (uid, email) => { const { error } = await sb.rpc("admin_set_email", { target: uid, novo: email }); if (error) falha(error); },
     temMembros: async () => { const { data, error } = await sb.rpc("has_members"); if (error) falha(error); return !!data; },
     createUser: async (email, password) => {
       const tmp = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: "md-cadastro-tmp" } });

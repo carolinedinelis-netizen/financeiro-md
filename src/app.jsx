@@ -2021,6 +2021,29 @@ function EquipeView() {
     if (auth) { try { await auth.resetPassword(c.email); setMsg(`Enviamos para ${c.email} um link para criar uma nova senha.`); } catch (e) { setMsg("Não foi possível enviar o e-mail agora."); } return; }
     const prov = senhaProv(); await db.doc("colaboradores/" + c.id).update({ senhaHash: null, senhaProvisoria: prov }); setMsg(`Senha de ${c.nome} redefinida. Usuário: ${c.id} · senha provisória: ${prov}.`); }
   const [excluir, setExcluir] = useState(null); const [excluindo, setExcluindo] = useState(false);
+  const [mudar, setMudar] = useState(null); const [novoValor, setNovoValor] = useState(""); const [msgMudar, setMsgMudar] = useState(""); const [mudando, setMudando] = useState(false);
+  async function mudarAcesso(e) {
+    e.preventDefault(); setMsgMudar(""); const c = mudar;
+    if (auth) {
+      const email = novoValor.trim().toLowerCase();
+      if (!/^\S+@\S+\.\S+$/.test(email)) return setMsgMudar("Digite um e-mail válido.");
+      setMudando(true);
+      try { await auth.adminSetEmail(c.id, email); setMudar(null); setMsg(`E-mail de ${c.nome} trocado para ${email}. A senha continua a mesma.`); }
+      catch (err) { setMsgMudar(/admin_set_email|PGRST202|function/i.test(err.message || "") ? "Falta rodar uma vez no Supabase o arquivo supabase/mudar-email.sql (SQL Editor). Enquanto isso, a própria pessoa pode trocar o e-mail em Configurações." : (err.message || "Não foi possível trocar o e-mail.")); }
+      setMudando(false); return;
+    }
+    const id = slugLogin(novoValor);
+    if (!id) return setMsgMudar("Digite o novo usuário (sem espaços).");
+    if (colaboradores.some(x => x.id === id)) return setMsgMudar("Esse usuário já existe.");
+    setMudando(true);
+    try {
+      const prov = senhaProv(); const { id: _x, ...dados } = c;
+      await db.doc("colaboradores/" + id).set({ ...dados, senhaHash: null, senhaProvisoria: prov, usuarioAnterior: c.id });
+      await db.doc("colaboradores/" + c.id).delete();
+      setMudar(null); setMsg(`Usuário de ${c.nome} trocado para ${id}. Senha provisória: ${prov}. A pessoa cria a própria senha no próximo login.`);
+    } catch (err) { setMsgMudar("Não foi possível trocar o usuário agora."); }
+    setMudando(false);
+  }
   const socios = colaboradores.filter(c => c.papel === "socio");
   async function remover(c) {
     if (c.id === me.id) return setMsg("Você não pode excluir o seu próprio acesso.");
@@ -2046,12 +2069,22 @@ function EquipeView() {
                 <td className="muted mono small">{auth ? c.email : c.id}{c.senhaProvisoria ? " · aguardando 1º acesso" : ""}</td>
                 <td>{admin && c.id !== me.id ? <select className="fselect" value={c.papel} onChange={e => mudarPapel(c, e.target.value)}>{Object.entries(PAPEIS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select> : PAPEIS[c.papel]?.label}</td>
                 <td className="r tabnum">{lancamentos.filter(l => l.criadoPor === c.nome).length}</td>
-                <td className="r">{admin && c.id !== me.id && <span className="btn-row" style={{ justifyContent: "flex-end" }}><button className="link-btn" onClick={() => resetPin(c)}>redefinir senha</button><Button small variant="danger" icon="trash" onClick={() => setExcluir(c)}>Excluir acesso</Button></span>}</td>
+                <td className="r">{admin && c.id !== me.id && <span className="btn-row" style={{ justifyContent: "flex-end" }}><button className="link-btn" onClick={() => { setMudar(c); setNovoValor(""); setMsgMudar(""); }}>{auth ? "mudar e-mail" : "mudar usuário"}</button><button className="link-btn" onClick={() => resetPin(c)}>redefinir senha</button><Button small variant="danger" icon="trash" onClick={() => setExcluir(c)}>Excluir acesso</Button></span>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </Card>
+      {mudar && (
+        <Modal title={auth ? "Mudar e-mail de acesso" : "Mudar usuário de acesso"} onClose={() => setMudar(null)}>
+          <form onSubmit={mudarAcesso}>
+            <p className="small">{mudar.nome} · atual: <b className="mono">{auth ? mudar.email : mudar.id}</b></p>
+            <Field label={auth ? "Novo e-mail" : "Novo usuário"} hint={auth ? "A senha da pessoa continua a mesma." : "Uma senha provisória é gerada; a pessoa cria a própria senha no próximo login."}><input type={auth ? "email" : "text"} value={novoValor} onChange={e => setNovoValor(e.target.value)} autoCapitalize="none" autoFocus /></Field>
+            {msgMudar && <div className="neg small" style={{ marginBottom: 8 }}>{msgMudar}</div>}
+            <div className="modal-actions"><Button variant="outline" onClick={() => setMudar(null)}>Cancelar</Button><Button type="submit" disabled={mudando || !novoValor.trim()}>{mudando ? "Salvando…" : "Salvar"}</Button></div>
+          </form>
+        </Modal>
+      )}
       {excluir && (
         <Modal title="Excluir acesso" onClose={() => setExcluir(null)}>
           <p>Excluir o acesso de <b>{excluir.nome}</b> ({auth ? excluir.email : excluir.id})?</p>
@@ -2093,6 +2126,37 @@ function ConfigView() {
     if (n.length < 2) return setMsgNome("Digite o seu nome.");
     try { await db.doc("colaboradores/" + me.id).update({ nome: n }); setNome(n); setMsgNome("Nome atualizado."); } catch (err) { setMsgNome("Não foi possível salvar agora."); }
   }
+  const [novoAcesso, setNovoAcesso] = useState(""); const [senhaAcesso, setSenhaAcesso] = useState(""); const [msgAcesso, setMsgAcesso] = useState(""); const [busyAcesso, setBusyAcesso] = useState(false);
+  async function trocarAcesso(e) {
+    e.preventDefault(); setMsgAcesso("");
+    if (auth) {
+      const email = novoAcesso.trim().toLowerCase();
+      if (!/^\S+@\S+\.\S+$/.test(email)) return setMsgAcesso("Digite um e-mail válido.");
+      if (email === (me.email || "").toLowerCase()) return setMsgAcesso("Esse já é o seu e-mail de acesso.");
+      setBusyAcesso(true);
+      try {
+        const r = await auth.updateEmail(email);
+        if (r.imediato) { await db.doc("colaboradores/" + me.id).update({ email }); setNovoAcesso(""); setMsgAcesso(`Pronto. A partir de agora você entra com ${email}.`); }
+        else setMsgAcesso(`Enviamos um link de confirmação para ${email}. A troca vale depois que você clicar nele.`);
+      } catch (err) { setMsgAcesso(/already|registered|exists/i.test(err.message || "") ? "Esse e-mail já é usado por outro login." : "Não foi possível trocar o e-mail: " + (err.message || "erro")); }
+      setBusyAcesso(false); return;
+    }
+    const id = slugLogin(novoAcesso);
+    if (!id) return setMsgAcesso("Digite o novo usuário (sem espaços).");
+    if (id === me.id) return setMsgAcesso("Esse já é o seu usuário.");
+    if (me.senhaHash && me.senhaHash !== await hashSenha(me.id, senhaAcesso)) return setMsgAcesso("A senha atual está incorreta.");
+    setBusyAcesso(true);
+    try {
+      const ja = await db.doc("colaboradores/" + id).get();
+      if (ja.exists) { setBusyAcesso(false); return setMsgAcesso("Esse usuário já existe."); }
+      const atual = await db.doc("colaboradores/" + me.id).get(); const dados = { ...(atual.data() || {}) };
+      await db.doc("colaboradores/" + id).set({ ...dados, senhaHash: await hashSenha(id, senhaAcesso), senhaProvisoria: null, usuarioAnterior: me.id });
+      await db.doc("colaboradores/" + me.id).delete();
+      try { localStorage.setItem("md_fin_login", id); } catch (er) {}
+      location.reload();
+    } catch (err) { setMsgAcesso("Não foi possível trocar o usuário agora."); }
+    setBusyAcesso(false);
+  }
   const tema = me.tema || "";
   async function mudarTema(t) { try { localStorage.setItem("md_fin_tema", t); } catch (e) {} aplicarTema(t); try { await db.doc("colaboradores/" + me.id).update({ tema: t }); } catch (e) {} }
   useEffect(() => { if (!esc_) setEsc({ razao: "Moutta & Dinelis Advogados Associados", cnpj: "", pix: "", banco: "", endereco: "", telefone: "", email: "", ...config }); }, [config]);
@@ -2120,6 +2184,16 @@ function ConfigView() {
             <Field label="Nome"><input value={nome} onChange={e => { setNome(e.target.value); setMsgNome(""); }} maxLength={60} autoComplete="name" /></Field>
             {msgNome && <div className="small gold-t" style={{ marginBottom: 8 }}>{msgNome}</div>}
             <Button small type="submit" icon="check" disabled={nome.trim() === (me.nome || "")}>Salvar nome</Button>
+          </form>
+        </Card>
+        <Card>
+          <div className="section-title">{auth ? "E-mail de acesso" : "Usuário de acesso"}</div>
+          <div className="small muted" style={{ marginBottom: 10 }}>{auth ? "E-mail" : "Usuário"} atual: <b className="mono">{auth ? me.email : me.id}</b>. {auth ? "A senha continua a mesma." : "A senha continua a mesma; confirme a senha atual."}</div>
+          <form onSubmit={trocarAcesso}>
+            <Field label={auth ? "Novo e-mail" : "Novo usuário"}><input type={auth ? "email" : "text"} value={novoAcesso} onChange={e => { setNovoAcesso(e.target.value); setMsgAcesso(""); }} autoCapitalize="none" placeholder={auth ? "nome@exemplo.com" : "ex.: caroline"} /></Field>
+            {!auth && <Field label="Senha atual"><input type="password" value={senhaAcesso} onChange={e => setSenhaAcesso(e.target.value)} autoComplete="current-password" /></Field>}
+            {msgAcesso && <div className="small gold-t" style={{ marginBottom: 8 }}>{msgAcesso}</div>}
+            <Button small type="submit" icon="check" disabled={busyAcesso || !novoAcesso.trim()}>{busyAcesso ? "Salvando…" : auth ? "Trocar e-mail" : "Trocar usuário"}</Button>
           </form>
         </Card>
         <Card>
