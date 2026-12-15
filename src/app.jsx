@@ -1206,7 +1206,7 @@ function useLargura(ref, padrao = 600) {
   return w;
 }
 function escalaBonita(max) {
-  if (max <= 0) return [0, 1];
+  if (!(max > 0)) return [100000, 400000];
   const bruto = max / 4, mag = Math.pow(10, Math.floor(Math.log10(bruto))), n = bruto / mag;
   const passo = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
   return [passo, Math.ceil(max / passo) * passo];
@@ -1227,7 +1227,7 @@ function LinhasChart({ data }) {
   const Y = v => T + ph - (v / topo) * ph;
   const linha = k => data.map((d, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(d[k]).toFixed(1)}`).join("");
   const area = linha("rec") + `L${X(data.length - 1)},${T + ph}L${X(0)},${T + ph}Z`;
-  const ticks = []; for (let v = 0; v <= topo + 1; v += passo) ticks.push(v);
+  const ticks = []; if (passo > 0) for (let v = 0; v <= topo + 1 && ticks.length < 12; v += passo) ticks.push(v);
   function mover(e) {
     const r = ref.current.getBoundingClientRect(); const px = e.clientX - r.left;
     let best = 0, bd = 1e9; data.forEach((_, i) => { const d = Math.abs(X(i) - px); if (d < bd) { bd = d; best = i; } });
@@ -3331,6 +3331,22 @@ function AppEmail() {
   return <AppShell me={me} onLogout={() => auth.signOut()} />;
 }
 
+class Protecao extends React.Component {
+  constructor(p) { super(p); this.state = { erro: null }; }
+  static getDerivedStateFromError(erro) { return { erro }; }
+  componentDidCatch(erro, info) { try { console.error("Erro na tela:", erro, info && info.componentStack); } catch (e) {} }
+  render() {
+    if (!this.state.erro) return this.props.children;
+    return (
+      <div className="center-loading full" style={{ color: "#CFC3A6", padding: 24, textAlign: "center" }}>
+        <img src={LOGO} width="80" height="80" alt="" style={{ borderRadius: 999 }} />
+        <div style={{ fontFamily: "var(--serif)", fontSize: 24, fontWeight: 700, color: "#F1E3BC" }}>Algo deu errado ao abrir esta tela</div>
+        <div className="small" style={{ maxWidth: 520 }}>Os seus dados estão salvos. Recarregue a página; se continuar, envie esta mensagem para o suporte: <code style={{ color: "#E3C887" }}>{String(this.state.erro && this.state.erro.message || this.state.erro).slice(0, 200)}</code></div>
+        <button className="btn btn-primary" onClick={() => location.reload()}>Recarregar</button>
+      </div>
+    );
+  }
+}
 function App() {
   const [caps, setCaps] = useState({ status: "loading", db: null, sample: null, assets: null, downloads: null });
   const [me, setMe] = useState(null);
@@ -3357,4 +3373,4 @@ function App() {
   return <CapCtx.Provider value={caps}>{!me ? <LoginScreen onLogin={login} /> : !me.senhaHash ? <TrocarSenhaObrigatoria me={me} onDone={login} /> : <AppShell me={me} onLogout={logout} />}</CapCtx.Provider>;
 }
 aplicarTema();
-ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+ReactDOM.createRoot(document.getElementById("root")).render(<Protecao><App /></Protecao>);
