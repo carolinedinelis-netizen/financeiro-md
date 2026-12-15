@@ -2059,6 +2059,7 @@ function EquipeView() {
     <div className="stack-v">
       <div className="page-head"><div><h1>Equipe</h1><div className="page-sub">Quem acessa o financeiro e o que cada pessoa pode fazer.</div></div>{admin && <Button icon="plus" onClick={() => setNovo({ nome: "", login: "", papel: "financeiro", cor: CORES[3] })}>Adicionar pessoa</Button>}</div>
       {msg && <div className="note">{msg}</div>}
+      {!admin && <div className="note">Só quem tem acesso de <b>Sócio(a)</b> pode adicionar pessoas, mudar o acesso, trocar e-mail ou excluir acessos. Seu acesso é <b>{PAPEIS[me.papel]?.label}</b>. Para mudar isso, um(a) sócio(a) ({colaboradores.filter(c => c.papel === "socio").map(c => auth ? c.email : c.nome).join(", ") || "nenhum cadastrado"}) entra na plataforma e altera o seu acesso aqui em Equipe.</div>}
       <Card style={{ padding: 0 }}>
         <table className="stack">
           <thead><tr><th>Pessoa</th><th>{auth ? "E-mail" : "Usuário"}</th><th>Acesso</th><th className="r">Lançamentos feitos</th><th></th></tr></thead>
